@@ -39,6 +39,15 @@ describe("resolveSlotId", () => {
     expect(resolveSlotId("d/st")).toBe(16);
   });
 
+  it("accepts ESPN's combo labels, with RB/WR/TE as the same slot as FLEX", () => {
+    expect(resolveSlotId("RB/WR/TE")).toBe(resolveSlotId("FLEX"));
+    expect(resolveSlotId("FLEX")).toBe(23);
+    expect(resolveSlotId(" rb / wr / te ")).toBe(23);
+    expect(resolveSlotId("RB/WR")).toBe(3);
+    expect(resolveSlotId("WR/TE")).toBe(5);
+    expect(resolveSlotId("OP")).toBe(7);
+  });
+
   it("throws on an unrecognized slot", () => {
     expect(() => resolveSlotId("QUARTERBACK")).toThrow(/Unrecognized lineup slot/);
   });
@@ -225,6 +234,55 @@ describe("planSwaps", () => {
         noopLog,
       ),
     ).toThrow(/Planned lineup overfills/);
+  });
+});
+
+describe("planSwaps with ESPN's RB/WR/TE flex label", () => {
+  it("moves a player into the flex slot with kind move", () => {
+    const r = roster({ "300": 4, "301": 4 }, DEFAULT_SLOT_COUNTS);
+    const { items, intended } = planSwaps(
+      [{ kind: "move", player_id: "300", slot: "RB/WR/TE" }],
+      r,
+      noopLog,
+    );
+
+    expect(items).toEqual([
+      { playerId: 300, type: "LINEUP", fromLineupSlotId: 4, toLineupSlotId: 23 },
+    ]);
+    expect(intended).toEqual(new Map([["300", 23]]));
+  });
+
+  it("promotes into the flex slot with a swap", () => {
+    const r = roster({ "100": 23, "200": 20 }, DEFAULT_SLOT_COUNTS);
+    const { items } = planSwaps(
+      [{ drop_player_id: "100", add_player_id: "200", slot: "RB/WR/TE" }],
+      r,
+      noopLog,
+    );
+
+    expect(items).toEqual([
+      { playerId: 100, type: "LINEUP", fromLineupSlotId: 23, toLineupSlotId: 20 },
+      { playerId: 200, type: "LINEUP", fromLineupSlotId: 20, toLineupSlotId: 23 },
+    ]);
+  });
+
+  it("plans the same items for RB/WR/TE as for FLEX", () => {
+    const entries = (slot) => [
+      { drop_player_id: "100", add_player_id: "600", slot },
+      { kind: "move", player_id: "300", slot: "WR1" },
+    ];
+    const r = () => roster({ "100": 4, "300": 23, "600": 20 }, DEFAULT_SLOT_COUNTS);
+
+    expect(planSwaps(entries("RB/WR/TE"), r(), noopLog).items).toEqual(
+      planSwaps(entries("FLEX"), r(), noopLog).items,
+    );
+  });
+
+  it("rejects a combo slot the league doesn't field", () => {
+    const r = roster({ "300": 4 }, DEFAULT_SLOT_COUNTS);
+    expect(() => planSwaps([{ kind: "move", player_id: "300", slot: "OP" }], r, noopLog)).toThrow(
+      /does not field/,
+    );
   });
 });
 

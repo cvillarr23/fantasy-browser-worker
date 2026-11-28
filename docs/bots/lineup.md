@@ -46,7 +46,7 @@ Each entry is either a swap or an IR move.
 
 The bot sends the items in an order that never puts a starting slot over capacity: a swap that starts an RB in `FLEX` plus a `move` of the `FLEX` WR into a WR slot goes bench WR, move WR, start RB. Capacity is checked on the end state either way.
 
-Slot names such as `RB1` and `RB2` both resolve to the ESPN `RB` slot. Player ids must be ESPN ids.
+Slot names such as `RB1` and `RB2` both resolve to the ESPN `RB` slot. The flex slot is accepted as `FLEX` or as ESPN's own label `RB/WR/TE`; the other combo labels `RB/WR`, `WR/TE` and `OP` are accepted too, and rejected when the league doesn't field them. Player ids must be ESPN ids.
 
 ## What does it read and write on ESPN?
 
