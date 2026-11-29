@@ -119,7 +119,11 @@ sequenceDiagram
 4. It finds the counter in the pending list by its items, time and comment, and records its ESPN id beside `related_transaction_id`.
 5. The inbox refresh reads the original's `TRADE_DECLINE` together with that link, and marks the original **countered**. A decline without a link reads as **declined**.
 
-A failure after the decline is never retried. The claim either stays `submitting` or is closed with a note that the offer is already declined. `COUNTER_LINKAGE_VERIFIED` stays `false`, and the flow is never sent live, until a real Decline & Counter has been captured.
+A failure after the decline is never retried. The claim either stays `submitting` or is closed with a note that the offer is already declined. A counter claim still unconfirmed after 30 minutes counts as stuck. The refresh reads the original as **declined** (the decline did happen) and logs the `execution_log` row for a person to reconcile.
+
+Known limits, until the capture settles them:
+- A counter is confirmed from the pending list by its players, note and time, because ESPN gives it no link. If an unrelated proposal with the same players and note were sent after the claim, it could confirm a stuck counter by mistake.
+- The bundle shows no confirmation or comment dialog after Decline & Counter, but the live page hasn't been seen. If one appears, no decline is sent. The run times out waiting for one and holds the claim as an unknown outcome for a person to check. `COUNTER_LINKAGE_VERIFIED` stays `false`, and the flow is never sent live, until a real Decline & Counter has been captured.
 
 ## How the client judges the response
 

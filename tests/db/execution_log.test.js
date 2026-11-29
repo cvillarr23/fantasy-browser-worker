@@ -153,9 +153,11 @@ describe("markCounterDeclineSent", () => {
     expect(params).toEqual([11]);
   });
 
-  it("never throws: the claim stays submitting either way", async () => {
+  it("says whether it wrote, and never throws: the claim stays submitting either way", async () => {
+    pool.query.mockResolvedValue({ rowCount: 1 });
+    await expect(markCounterDeclineSent(11)).resolves.toBe(true);
     pool.query.mockRejectedValue(new Error("boom"));
-    await expect(markCounterDeclineSent(11)).resolves.toBeUndefined();
+    await expect(markCounterDeclineSent(11)).resolves.toBe(false);
   });
 });
 
@@ -163,20 +165,21 @@ describe("findCounterLinks", () => {
   it("maps each countered offer to our counter, newest last so it wins", async () => {
     pool.query.mockResolvedValue({
       rows: [
-        { status: "submitted", related_transaction_id: "903", espn_transaction_id: "905" },
-        { status: "submitted", related_transaction_id: "903", espn_transaction_id: "910" },
-        { status: "submitting", related_transaction_id: "904", espn_transaction_id: null },
+        { id: 1, status: "submitted", executed_at: "t1", related_transaction_id: "903", espn_transaction_id: "905" },
+        { id: 2, status: "submitted", executed_at: "t2", related_transaction_id: "903", espn_transaction_id: "910" },
+        // Listed without its decline stamp too: the stamp is best-effort.
+        { id: 3, status: "submitting", executed_at: "t3", related_transaction_id: "904", espn_transaction_id: null },
       ],
     });
 
     await expect(findCounterLinks({ leagueId: "1234567890" })).resolves.toEqual(
       new Map([
-        ["903", { counterTransactionId: "910", sent: true }],
-        ["904", { counterTransactionId: null, sent: false }],
+        ["903", { counterTransactionId: "910", sent: true, ledgerId: 2, claimedAt: "t2", declineSentAt: null }],
+        ["904", { counterTransactionId: null, sent: false, ledgerId: 3, claimedAt: "t3", declineSentAt: null }],
       ]),
     );
     const [sql, params] = pool.query.mock.calls[0];
-    expect(sql).toMatch(/decline_sent_at' IS NOT NULL/);
+    expect(sql).toMatch(/status IN \('submitting', 'submitted'\)/);
     expect(sql).toMatch(/ORDER BY executed_at/);
     expect(params).toEqual(["1234567890"]);
   });

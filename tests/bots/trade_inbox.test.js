@@ -502,6 +502,20 @@ describe("refreshTradeInbox", () => {
         expect(deps.store.rows.get("root")).toMatchObject({ status: STATUS.DECLINED });
       });
 
+      it("reports a stuck counter claim for reconcile and settles the offer as declined", async () => {
+        deps.store = memoryStore([open()]);
+        deps.readPending.mockResolvedValue({ trades: [] });
+        deps.readHistory.mockResolvedValue([declineRow]);
+        deps.findCounterLinks.mockResolvedValue(
+          new Map([["root", { counterTransactionId: null, sent: false, ledgerId: 42, claimedAt: "2026-10-06T10:00:00Z" }]]),
+        );
+
+        const result = await refreshTradeInbox({ persist: true }, deps);
+
+        expect(result.stuckCounters).toEqual([{ offer_id: "root", ledger_id: 42 }]);
+        expect(deps.store.rows.get("root")).toMatchObject({ status: STATUS.DECLINED });
+      });
+
       it("reads no counter links on a read-only check", async () => {
         await refreshTradeInbox({ persist: false }, deps);
         expect(deps.findCounterLinks).not.toHaveBeenCalled();

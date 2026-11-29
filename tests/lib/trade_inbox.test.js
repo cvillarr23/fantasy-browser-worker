@@ -11,6 +11,7 @@ const {
   shadowPolicy,
   resolveExit,
   linkOurCounters,
+  isStuckCounterSend,
   resolveOutgoingOffer,
   mergeEntry,
   buildNegotiationPayload,
@@ -385,6 +386,23 @@ describe("linkOurCounters", () => {
   });
 });
 
+describe("isStuckCounterSend", () => {
+  const ago = (ms) => new Date(NOW.getTime() - ms).toISOString();
+
+  it("is stuck only for an unconfirmed claim past the threshold, timed from the decline when stamped", () => {
+    expect(isStuckCounterSend({ sent: false, claimedAt: ago(5 * 60 * 1000) }, NOW)).toBe(false);
+    expect(isStuckCounterSend({ sent: false, claimedAt: ago(31 * 60 * 1000) }, NOW)).toBe(true);
+    expect(
+      isStuckCounterSend({ sent: false, claimedAt: ago(31 * 60 * 1000), declineSentAt: ago(60 * 1000) }, NOW),
+    ).toBe(false);
+    expect(isStuckCounterSend({ sent: true, claimedAt: ago(24 * 60 * 60 * 1000) }, NOW)).toBe(false);
+  });
+
+  it("counts an unreadable claim time as stuck rather than in flight forever", () => {
+    expect(isStuckCounterSend({ sent: false, claimedAt: null }, NOW)).toBe(true);
+  });
+});
+
 describe("resolveExit", () => {
   const base = { now: NOW, history: [], outgoing: [] };
 
@@ -442,8 +460,20 @@ describe("resolveExit", () => {
     });
 
     it("leaves the offer alone while our counter is still being sent", () => {
-      const counters = new Map([["tx-1", { counterTransactionId: null, sent: false }]]);
+      const claimedAt = new Date(NOW.getTime() - 60 * 1000).toISOString();
+      const counters = new Map([["tx-1", { counterTransactionId: null, sent: false, ledgerId: 42, claimedAt }]]);
       expect(resolveExit(entry(), { ...base, history: declined, counters })).toBeNull();
+    });
+
+    it("reads the decline as declined once our counter claim is stuck, naming the row to reconcile", () => {
+      const declineSentAt = new Date(NOW.getTime() - 2 * 60 * 60 * 1000).toISOString();
+      const counters = new Map([
+        ["tx-1", { counterTransactionId: null, sent: false, ledgerId: 42, claimedAt: declineSentAt, declineSentAt }],
+      ]);
+      expect(resolveExit(entry(), { ...base, history: declined, counters })).toMatchObject({
+        status: STATUS.DECLINED,
+        exit_reason: expect.stringMatching(/execution_log row 42\).*never confirmed sent/),
+      });
     });
 
     it("reads a decline with no counter of ours as declined", () => {

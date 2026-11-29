@@ -191,6 +191,8 @@ function makeBuilderPage(
     // Page loads so far; a row with ignoreUntilLoad: n swallows clicks until the nth load.
     loads: 0,
     filledMessage: null,
+    // The decline POST's route through the write guard, per click.
+    declineRoutes: [],
     // Stands in for running the in-page reader against the refused row.
     evaluate: async () => ({ signals: [], rowHtml: "", visibleText: "" }),
   };
@@ -251,6 +253,14 @@ function makeBuilderPage(
         }
         if (name === "decline_counter" && declineClickThrows) {
           throw new Error("element is detached from the DOM");
+        }
+        // The review page's decline goes through the installed write guard, as a real POST would.
+        if (name === "decline_counter" && declineBody !== null) {
+          for (const handler of state.routeHandlers) {
+            const route = guardedPost(declineBody);
+            await handler(route);
+            state.declineRoutes.push(route);
+          }
         }
         const answers = {
           submit: { answer: submitResponse, postData: submitPostData },
@@ -336,6 +346,17 @@ function drain(promise) {
   return jest.runAllTimersAsync().then(() => promise);
 }
 
+const TRANSACTIONS_POST_URL =
+  "https://lm-api-writes.fantasy.espn.com/apis/v3/games/ffl/seasons/2026/segments/0/leagues/1234567890/transactions/";
+
+function guardedPost(postData) {
+  return {
+    request: () => ({ method: () => "POST", url: () => TRANSACTIONS_POST_URL, postData: () => postData }),
+    abort: jest.fn(async () => {}),
+    continue: jest.fn(async () => {}),
+  };
+}
+
 function fakeRoute(method, url) {
   return {
     request: () => ({ method: () => method, url: () => url, postData: () => null }),
@@ -390,6 +411,7 @@ beforeEach(() => {
   mockRosters();
   findTradeSubmission.mockResolvedValue(null);
   claimTradeSubmission.mockResolvedValue({ claimed: true, id: 42 });
+  markCounterDeclineSent.mockResolvedValue(true);
   finalizeTradeSubmission.mockResolvedValue(undefined);
   recordTradeOfferFill.mockResolvedValue(undefined);
   readPendingTrades.mockResolvedValue(pendingRead([]));
@@ -1684,10 +1706,110 @@ describe("submitTradeOffer: a live counter (Decline & Counter)", () => {
     expect(captureWriteArtifact).toHaveBeenCalledWith(
       expect.objectContaining({ kind: "trade_counter_decline", bodyMismatches: [] }),
     );
+    // The guard was open for the decline, and the proposal's artifact keeps it apart from the rest.
+    expect(state.declineRoutes[0].continue).toHaveBeenCalled();
     // ESPN's counter body carries no relatedTransactionId, and that is what is expected.
     expect(captureWriteArtifact).toHaveBeenCalledWith(
-      expect.objectContaining({ kind: "trade_proposal", bodyMismatches: [] }),
+      expect.objectContaining({
+        kind: "trade_proposal",
+        bodyMismatches: [],
+        otherWrites: [],
+        declineWrite: expect.objectContaining({ method: "POST", postData: declinePostData(offer) }),
+      }),
     );
+  });
+
+  it("keeps the decline on record in the logs and the artifact when its stamp can't be written", async () => {
+    armCounter();
+    const offer = counter();
+    const normalized = normalizeTradeOffer(offer);
+    readPendingTrades.mockResolvedValue(pendingRead([countered, pendingProposal(normalized, { id: "910" })]));
+    markCounterDeclineSent.mockResolvedValue(false);
+    const { page } = counterPage(offer);
+    useSession(page);
+
+    await expect(submitTradeOffer(offer, { approval: approvalFor(normalized) })).resolves.toMatchObject({
+      status: "submitted",
+    });
+
+    expect(logger.error).toHaveBeenCalledWith(expect.stringMatching(/903 was declined .* row 42 could not record it/));
+    expect(captureWriteArtifact).toHaveBeenCalledWith(
+      expect.objectContaining({ kind: "trade_proposal", declineStampFailed: true }),
+    );
+  });
+
+  it("records the decline and never retries when the counter's fill fails after it", async () => {
+    armCounter();
+    const offer = counter();
+    readPendingTrades.mockResolvedValue(pendingRead([countered]));
+    const { page, state } = counterPage(offer);
+    // Loads: the rehearsal fill, the review page, then the counter's fill, which fails.
+    const goto = page.goto.getMockImplementation();
+    page.goto.mockImplementation(async (url) => {
+      await goto(url);
+      if (state.gotoUrls.length === 3) throw new Error("net::ERR_ABORTED");
+    });
+    useSession(page);
+
+    await expect(
+      submitTradeOffer(offer, { approval: approvalFor(normalizeTradeOffer(offer)) }),
+    ).rejects.toThrow(/ERR_ABORTED/);
+
+    expect(state.clicks.filter((c) => c === "decline_counter")).toHaveLength(1);
+    expect(state.clicks).not.toContain("submit");
+    expect(markCounterDeclineSent).toHaveBeenCalledWith(42);
+    expect(finalizeTradeSubmission).toHaveBeenCalledTimes(1);
+    expect(finalizeTradeSubmission).toHaveBeenCalledWith(
+      42,
+      "failure",
+      expect.stringMatching(/903 was already declined for this counter, but the counter was not sent: .*ERR_ABORTED/),
+    );
+
+    // A re-approval stops at the pending check, since the offer is gone: nothing is declined again.
+    readPendingTrades.mockResolvedValue(pendingRead([]));
+    const retry = counterPage(offer);
+    useSession(retry.page);
+    await expect(
+      submitTradeOffer(offer, { approval: approvalFor(normalizeTradeOffer(offer)) }),
+    ).rejects.toMatchObject({ message: expect.stringMatching(/no longer pending/) });
+    expect(retry.state.clicks).not.toContain("decline_counter");
+  });
+
+  it("fails closed, with nothing sent, when the pending check can't read ESPN", async () => {
+    armCounter();
+    const offer = counter();
+    readPendingTrades.mockRejectedValue(new Error("Pending-trade read failed with HTTP 503"));
+    const { page, state } = counterPage(offer);
+    useSession(page);
+
+    await expect(
+      submitTradeOffer(offer, { approval: approvalFor(normalizeTradeOffer(offer)) }),
+    ).rejects.toThrow(/HTTP 503/);
+
+    expect(state.clicks).toEqual([]);
+    expect(claimTradeSubmission).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["ESPN refuses the decline", { declineResponse: { status: 400, body: "{}" } }],
+    ["the decline's outcome is unknown", { declineResponse: null }],
+    ["the decline click throws", { declineClickThrows: true }],
+  ])("closes the write guard again when %s", async (_label, options) => {
+    armCounter();
+    const offer = counter();
+    readPendingTrades.mockResolvedValue(pendingRead([countered]));
+    const { page, state } = counterPage(offer, options);
+    useSession(page);
+
+    await expect(
+      submitTradeOffer(offer, { approval: approvalFor(normalizeTradeOffer(offer)) }),
+    ).rejects.toMatchObject({ permanent: true });
+
+    const [handler] = state.routeHandlers;
+    const late = guardedPost(declinePostData(offer));
+    await handler(late);
+    expect(late.abort).toHaveBeenCalledWith("blockedbyclient");
+    expect(late.continue).not.toHaveBeenCalled();
   });
 
   it("sends nothing when the countered offer is no longer pending", async () => {

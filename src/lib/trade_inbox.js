@@ -567,6 +567,18 @@ function isCancelRow(row) {
 
 const NO_COUNTER_LINKS = new Map();
 
+// Far longer than one counter send takes (decline, fill retries and the submit wait add up to a
+// few minutes), so a claim still unconfirmed after this is stuck, not in progress.
+const COUNTER_SEND_STUCK_AFTER_MS = 30 * 60 * 1000;
+
+/** Whether a counter claim (a findCounterLinks entry) has been unconfirmed too long to be in flight. */
+function isStuckCounterSend(link, now) {
+  if (link.sent) return false;
+  const since = new Date(link.declineSentAt ?? link.claimedAt ?? NaN).getTime();
+  // An unreadable time can't prove the send is still running, so it counts as stuck.
+  return Number.isNaN(since) || now.getTime() - since >= COUNTER_SEND_STUCK_AFTER_MS;
+}
+
 /**
  * ESPN rows with our counters linked to the offers they answer. ESPN's counter is an ordinary
  * proposal that names nothing, so the link comes from `counters` (execution_log's
@@ -616,7 +628,9 @@ function statusFromRelated(row) {
  * A TRADE_DECLINE naming the entry is how ESPN's Decline & Counter ends an offer, so it reads as
  * countered when we hold a counter for it: a pending one in `outgoing`, or one `counters`
  * (execution_log's links, see linkOurCounters) records as sent. While our counter is still
- * mid-send the entry is left as it is for the next refresh to settle.
+ * mid-send the entry is left as it is for the next refresh to settle. A counter claim still
+ * unconfirmed after COUNTER_SEND_STUCK_AFTER_MS is stuck, not mid-send: the decline did happen, so
+ * the entry reads as declined, and the reason names the claim for a person to reconcile.
  */
 function resolveExit(
   entry,
@@ -639,7 +653,14 @@ function resolveExit(
       if (counterPending || link?.sent) {
         return { status: STATUS.COUNTERED, missed_reads: 0, exit_reason: "declined for our counter" };
       }
-      if (link) return null;
+      if (link && !isStuckCounterSend(link, now)) return null;
+      if (link) {
+        return {
+          status: STATUS.DECLINED,
+          missed_reads: 0,
+          exit_reason: `declined; our counter (execution_log row ${link.ledgerId}) was never confirmed sent`,
+        };
+      }
     }
     if (status) return { status, missed_reads: 0, exit_reason: `${row.type} ${row.status ?? ""}`.trim() };
   }
@@ -909,6 +930,7 @@ module.exports = {
   resolveExit,
   resolveOutgoingOffer,
   linkOurCounters,
+  isStuckCounterSend,
   buildNegotiationPayload,
   UNSETTLED_COUNTER_STATUSES,
   toCounterRecord,

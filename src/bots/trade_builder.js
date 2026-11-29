@@ -805,8 +805,8 @@ async function requireCounteredOfferPending(context, offer, label) {
 /**
  * Clicks Decline & Counter on the countered offer's review page, with the guard lifted for that
  * decline only, and waits for ESPN's answer. Calls `onClick` just before the click, so the caller
- * knows a decline may be out. Returns once ESPN accepted the decline; the guard is closed again by
- * then. A definite rejection (4xx other than 429) throws a PermanentError with `declineRefused`
+ * knows a decline may be out. Returns the decline write the guard let through, once ESPN accepted
+ * it; the guard is closed again by then. A definite rejection (4xx other than 429) throws a PermanentError with `declineRefused`
  * set: nothing was declined. Any other ending throws with `declineOutcomeUnknown` set: the offer
  * may already be declined.
  */
@@ -887,6 +887,7 @@ async function declineForCounter(page, guard, offer, { label, trackingId, onClic
   } catch (handoffError) {
     logger.warn(`${label} The review page did not open the trade builder after the decline (${handoffError.message}); opening it directly`);
   }
+  return guard.allowed.find((write) => isCounterDeclineRequest(write, offer)) ?? null;
 }
 
 /**
@@ -989,6 +990,9 @@ async function submitTradeOffer(
   // A live counter's decline: null before the click, "unknown" from the click until ESPN answers,
   // "sent" once it accepted. It can't be undone, so it changes how every later failure is recorded.
   let decline = null;
+  // The decline write itself, and whether execution_log's decline_sent_at stamp failed to write.
+  let declineWrite = null;
+  let declineStampFailed = false;
   try {
     if (ownsSession) {
       session = (await createSessionFromStoredState()) ?? (await createAuthenticatedSession());
@@ -1064,7 +1068,7 @@ async function submitTradeOffer(
       const concurrent = await claimKey();
       if (concurrent) return concurrent;
       try {
-        await declineForCounter(page, guard, offer, {
+        declineWrite = await declineForCounter(page, guard, offer, {
           label,
           trackingId,
           onClick: () => {
@@ -1076,7 +1080,12 @@ async function submitTradeOffer(
         throw declineError;
       }
       decline = "sent";
-      await markCounterDeclineSent(claim.id);
+      if (!(await markCounterDeclineSent(claim.id))) {
+        // The claim stays `submitting`, which the inbox already treats as a counter in flight; the
+        // time is kept in the logs and the proposal's artifact instead.
+        declineStampFailed = true;
+        logger.error(`${label} Offer ${offer.relatedTransactionId} was declined for counter ${offerKey} at ${new Date().toISOString()}, but execution_log row ${claim.id} could not record it`);
+      }
       logger.info(`${label} Declined offer ${offer.relatedTransactionId} for the counter; sending counter ${offerKey}.`);
       await fillTradeBuilder(page, offer, names, { sessionStartedAt: session.startedAt });
       await captureDebugSnapshot(page, `${snapshotLabel}-counter`);
@@ -1184,7 +1193,9 @@ async function submitTradeOffer(
       responseStatus: response.status(),
       responseOk: response.ok(),
       responseBodySnippet: text.slice(0, ARTIFACT_RESPONSE_SNIPPET_CHARS),
-      otherWrites: guard.allowed,
+      otherWrites: guard.allowed.filter((write) => write !== declineWrite),
+      ...(declineWrite ? { declineWrite } : {}),
+      ...(declineStampFailed ? { declineStampFailed } : {}),
     });
 
     if (!response.ok()) {

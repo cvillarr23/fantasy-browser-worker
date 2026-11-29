@@ -44,6 +44,7 @@ const {
   shadowPolicy,
   resolveExit,
   linkOurCounters,
+  isStuckCounterSend,
   resolveOutgoingOffer,
   UNSETTLED_COUNTER_STATUSES,
   resolveCounter,
@@ -279,6 +280,16 @@ async function refreshTradeInbox({ persist = true } = {}, overrides = {}) {
     const { trades } = await deps.readPending(session.context, { leagueId, seasonId: String(season), teamId });
     // ESPN's counters name nothing, so our own records link each of ours to the offer it answers.
     const counters = persist ? await deps.findCounterLinks({ leagueId }) : new Map();
+    // A counter claim that never settled: its decline may be out with no counter behind it. The
+    // trade builder never retries one, so a person has to check ESPN and reconcile the row.
+    const stuckCounters = [...counters]
+      .filter(([, link]) => isStuckCounterSend(link, now))
+      .map(([offerId, link]) => ({ offer_id: offerId, ledger_id: link.ledgerId }));
+    for (const stuck of stuckCounters) {
+      logger.warn(
+        `[Trade Inbox] Counter to offer ${stuck.offer_id} (execution_log row ${stuck.ledger_id}) was never confirmed sent; check ESPN and reconcile the row`,
+      );
+    }
     const split = splitPendingTrades(trades, teamId);
     const { incoming, accepts } = split;
     const outgoing = linkOurCounters(split.outgoing, counters);
@@ -446,6 +457,7 @@ async function refreshTradeInbox({ persist = true } = {}, overrides = {}) {
       eventsEmitted,
       exits,
       counterUpdates,
+      stuckCounters,
       resolutions,
       openOfferTeamIds: [...new Set(incoming.map((t) => t.proposingTeamId))],
       ranked,
