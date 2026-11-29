@@ -32,6 +32,7 @@ stateDiagram-v2
 |---|---|
 | Bundle build `35f16ade75be-1.504`, read 10-03 | `sendTrade` → `TransactionService.proposeTrade` → `saveTransaction`. The live page load ran under a write guard that blocked 0 and allowed 0 ESPN writes. |
 | Bundle build `d77c8eabc3df-1.513`, read 10-09 | The trade review page, Decline & Counter, `acceptTrade`, `declineTrade`, `cancelTrade`. Fetched with plain unauthenticated GETs; no session ran. |
+| Bundle build `d7e761657d6d-1.528`, read 11-29 | Rechecked the counter flow. No proposal path sets `relatedTransactionId`, and the review page's hand-off to the builder (below) carries no offer id. Plain unauthenticated GETs; no session ran. |
 | Live reads, 10-03 | `mPendingTransactions` empty state and `mTransactions2` history. |
 
 The minified function names change with every ESPN build.
@@ -98,14 +99,31 @@ sequenceDiagram
     U->>R: Decline & Counter
     R->>E: TRADE_DECLINE (relatedTransactionId = offer)
     E-->>R: 2xx
-    R->>B: open builder (teamId = proposer)
+    R->>B: open builder (teamId = proposer, step=1)
     U->>B: pick players, send
     B->>E: TRADE_PROPOSAL (no relatedTransactionId)
 ```
 
-- The counter is an ordinary proposal. Nothing carries the declined offer's ID into it.
+- The decline is `declineTrade`: a `TRADE_DECLINE` from your team with `relatedTransactionId` set to the offer. The review page's comment and "dealbreaker" picks go along when filled in; the worker leaves both empty.
+- Only a successful decline moves on. The page then opens `/football/team/trade/?leagueId={id}&seasonId={season}&teamId={proposer}&fromTeamId={yours}&step=1`. That's the same builder a fresh proposal uses, and no offer id is passed to it.
+- The counter is an ordinary proposal. The builder's `sendTrade` calls `proposeTrade` without a `relatedTransactionId`, and the `Transaction` model only serializes one on a proposal when it's given. Only `cancelTrade` gives one.
 - The decline can't be undone. If the counter then fails, the original offer is already gone.
-- The worker must link decline and counter in its own records (`execution_log`'s `related_transaction_id` and `thread_root_id`). `COUNTER_LINKAGE_VERIFIED` stays `false`, and no proposal carrying a `relatedTransactionId` is sent live.
+
+### How the worker counters
+
+`trade_builder.js` does what the web client does. ESPN never links the two transactions, so the worker keeps the link in its own records:
+
+1. It checks the countered offer is still pending to us, and rehearses the builder fill.
+2. It claims the offer key in `execution_log`, then clicks Decline & Counter. The write guard lets through that one decline and nothing else.
+3. Once ESPN accepts the decline, it stamps the claim with `decline_sent_at`. Then it fills and sends the counter like any other offer.
+4. It finds the counter in the pending list by its items, time and comment, and records its ESPN id beside `related_transaction_id`.
+5. The inbox refresh reads the original's `TRADE_DECLINE` together with that link, and marks the original **countered**. A decline without a link reads as **declined**.
+
+A failure after the decline is never retried. The claim either stays `submitting` or is closed with a note that the offer is already declined. A counter claim still unconfirmed after 30 minutes counts as stuck. The refresh reads the original as **declined** (the decline did happen) and logs the `execution_log` row for a person to reconcile.
+
+Known limits, until the capture settles them:
+- A counter is confirmed from the pending list by its players, note and time, because ESPN gives it no link. If an unrelated proposal with the same players and note were sent after the claim, it could confirm a stuck counter by mistake.
+- The bundle shows no confirmation or comment dialog after Decline & Counter, but the live page hasn't been seen. If one appears, no decline is sent. The run times out waiting for one and holds the claim as an unknown outcome for a person to check. `COUNTER_LINKAGE_VERIFIED` stays `false`, and the flow is never sent live, until a real Decline & Counter has been captured.
 
 ## How the client judges the response
 
@@ -130,7 +148,7 @@ How the inbox reads an offer that disappeared from the pending list:
 | History row | Read as |
 |---|---|
 | `TRADE_ACCEPT` naming the offer | Accepted |
-| `TRADE_DECLINE` naming the offer | Declined, or countered if we hold a counter for it |
+| `TRADE_DECLINE` naming the offer | Declined, or countered if `execution_log` holds our counter for it (left as is while that counter is still being sent) |
 | `TRADE_VETO` naming the offer | Vetoed |
 | `TRADE_PROPOSAL` naming the offer, `executionType: "CANCEL"` | Withdrawn |
 | Any other `TRADE_PROPOSAL` naming the offer | Countered |
@@ -151,7 +169,7 @@ Read-only first. With a real incoming offer, the manager clicks the buttons them
 1. Leave `trade_inbox.js --refresh` running. The first real offer is appended to `espn-pending-transactions.jsonl`. Turn it into a fixture with SWIDs redacted and set `PENDING_TRADE_SHAPE_VERIFIED` in the same change.
 2. Read `mTransactions2` for earlier weeks with the TRADE_* filter to see real trade rows and how they link.
 3. Record an Accept or Decline to confirm the response body, then list the action in `VERIFIED_TRADE_RESPONSE_ACTIONS`.
-4. Record a Decline & Counter. Confirm the decline body, whether ESPN links the new proposal, the decline row in `mTransactions2`, and the counter's pending row.
+4. Record a Decline & Counter on a real offer the manager wants to counter. Confirm the decline body, that ESPN doesn't link the new proposal, the decline row in `mTransactions2`, and the counter's pending row. Add them as fixtures and set `COUNTER_LINKAGE_VERIFIED`, and verify `trade_decline_and_counter_button`, in the same change.
 
 ## Related
 

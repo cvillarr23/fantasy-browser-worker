@@ -54,7 +54,7 @@ Each refresh keeps triage and decisions, and rescores only new or changed offers
 | `expired` | It left the list and its expiration has passed. |
 | `closed_unknown` | Two unexplained misses in a row. |
 
-A failed ESPN read changes nothing. `countered` is set only when ESPN itself links a pending offer to the original.
+A failed ESPN read changes nothing. `countered` comes from ESPN's evidence. ESPN may link a pending offer to the original. Otherwise the history has a `TRADE_DECLINE` of the original and `execution_log` holds our counter to it, which is how ESPN's Decline & Counter and the trade builder's counter both end an offer. ESPN's counter names nothing, so the refresh links our counter to the original from `execution_log`. While that counter is still being sent, the original is left as it is.
 
 ## What is a negotiation thread?
 

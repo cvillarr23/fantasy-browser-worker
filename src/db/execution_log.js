@@ -151,7 +151,9 @@ async function recordTradeNegotiation({
 // lives in the existing counter_offer JSONB column, and offering_team_id is set only when the
 // offer is a counter to that team, so no execution_log migration is needed. Statuses:
 //   awaiting_approval / submit_blocked / dry_run_filled — a dry fill (recordTradeOfferFill)
-//   submitting — a claim taken just before the irreversible click (claimTradeSubmission)
+//   submitting — a claim taken just before the irreversible click (claimTradeSubmission). For a
+//                counter that is the decline of the countered offer; counter_offer.decline_sent_at
+//                is set once ESPN accepted it (markCounterDeclineSent)
 //   submitted / failure — that claim, finalized (finalizeTradeSubmission)
 //
 // Unlike every other writer in this file, findTradeSubmission and claimTradeSubmission THROW on a
@@ -193,7 +195,7 @@ function offeringTeamFor(row) {
 
 // `submitted` sorts ahead of `submitting` so a key that was retried after an unknown outcome and
 // then confirmed reads as done.
-const FIND_CLAIM_SQL = `SELECT id, status, executed_at FROM execution_log
+const FIND_CLAIM_SQL = `SELECT id, status, executed_at, counter_offer->>'decline_sent_at' AS decline_sent_at FROM execution_log
        WHERE transaction_type = '${TRADE_SUBMIT_TYPE}'
          AND counter_offer->>'offer_key' = $1
          AND status IN ('submitting', 'submitted')
@@ -267,6 +269,63 @@ async function finalizeTradeSubmission(id, status, errorMessage, espnTransaction
   } catch (err) {
     logger.error("[Execution Log] Failed to finalize trade submission", { err });
   }
+}
+
+/**
+ * Marks a counter's claim once ESPN accepted the decline of the offer it counters, which can't be
+ * undone. Best-effort like finalizeTradeSubmission: the claim stays `submitting` either way, and
+ * the stamp only makes the record say how far the attempt got. Returns whether it was written, so
+ * the caller can keep the fact elsewhere when it wasn't.
+ */
+async function markCounterDeclineSent(id) {
+  try {
+    await pool.query(
+      `UPDATE execution_log
+          SET counter_offer = counter_offer || jsonb_build_object('decline_sent_at', now())
+        WHERE id = $1`,
+      [id],
+    );
+    return true;
+  } catch (err) {
+    logger.error("[Execution Log] Failed to mark a counter's decline as sent", { err, ledgerId: id });
+    return false;
+  }
+}
+
+/**
+ * Our counters, as Map(countered offer's ESPN id -> {counterTransactionId, sent, ledgerId,
+ * claimedAt, declineSentAt}). ESPN's counter names nothing, so this is the only place the link
+ * lives. `sent` is false for a claim still `submitting`: its decline may have gone out, but its
+ * proposal isn't confirmed. Such a claim is listed whether or not decline_sent_at was stamped,
+ * since the stamp is best-effort. counterTransactionId is null when it was never read back.
+ * Newest wins when an offer was countered more than once. Throws on a DB error, so the inbox never
+ * reads "no counter" from a database that couldn't answer.
+ */
+async function findCounterLinks({ leagueId }) {
+  const { rows } = await pool.query(
+    `SELECT id, status, executed_at, counter_offer->>'related_transaction_id' AS related_transaction_id,
+            counter_offer->>'espn_transaction_id' AS espn_transaction_id,
+            counter_offer->>'decline_sent_at' AS decline_sent_at
+       FROM execution_log
+      WHERE transaction_type = '${TRADE_SUBMIT_TYPE}'
+        AND league_id = $1
+        AND counter_offer->>'related_transaction_id' IS NOT NULL
+        AND status IN ('submitting', 'submitted')
+      ORDER BY executed_at`,
+    [leagueId],
+  );
+  return new Map(
+    rows.map((row) => [
+      row.related_transaction_id,
+      {
+        counterTransactionId: row.espn_transaction_id ?? null,
+        sent: row.status === "submitted",
+        ledgerId: row.id,
+        claimedAt: row.executed_at,
+        declineSentAt: row.decline_sent_at ?? null,
+      },
+    ]),
+  );
 }
 
 /**
@@ -396,6 +455,8 @@ module.exports = {
   findTradeSubmission,
   claimTradeSubmission,
   finalizeTradeSubmission,
+  markCounterDeclineSent,
+  findCounterLinks,
   findSubmittedTransactionIds,
   recordTradeOfferFill,
 };

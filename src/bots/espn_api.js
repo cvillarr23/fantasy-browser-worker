@@ -645,10 +645,10 @@ async function submitDraftPick(
  * body the click path actually sends, so the first live submit verifies it before any REST
  * submit relies on it.
  *
- * `relatedTransactionId` is added only when given. ESPN's own web client never sends it on a live
- * proposal: its counter ("Decline & Counter") declines the offer and then sends an ordinary,
- * unlinked proposal, and the only proposal it sends with a related id is a cancel (see
- * COUNTER_LINKAGE_VERIFIED).
+ * `relatedTransactionId` is added only when given, and nothing here passes it. ESPN's own web
+ * client never sends it on a live proposal: its counter ("Decline & Counter") declines the offer
+ * and then sends an ordinary, unlinked proposal, and the only proposal it sends with a related id
+ * is a cancel (see COUNTER_LINKAGE_VERIFIED).
  */
 function buildTradeProposalBody({
   teamId,
@@ -687,17 +687,20 @@ function buildTradeProposalBody({
 }
 
 /**
- * Whether a counter sent from here is known to reach ESPN linked to the offer it answers. Until it
- * is, trade_builder.js will not live-submit an offer carrying a relatedTransactionId.
+ * Whether trade_builder.js may send a counter live. Its counter does what ESPN's own "Decline &
+ * Counter" does: decline the offer, then send an ordinary proposal. ESPN never links the two, so
+ * the link is our own execution_log row, which the inbox refresh reads to mark the offer countered.
  *
- * Not yet. ESPN's frontend bundle (build d77c8eabc3df, 2026-10-09) has no linked counter. The
- * trade review page's "Decline & Counter" sends a TRADE_DECLINE whose `relatedTransactionId` names
- * the offer, then opens the plain trade builder, which sends an unlinked TRADE_PROPOSAL. The only
- * TRADE_PROPOSAL it sends with a related id is a cancel (`executionType: "CANCEL"`). So a counter
- * here has to decline the offer first, and the thread link has to come from our own records.
- * trade_builder.js only fills the plain builder, so a submit now would leave the original offer
- * pending beside a new one. Set this only in a change that sends the decline, links the thread,
- * and cites a captured Decline & Counter. See docs/espn/trades.md "Countering: Decline & Counter".
+ * ESPN's frontend bundle shows this flow (builds d77c8eabc3df, 2026-10-09, and d7e761657d6d-1.528,
+ * 2026-11-29). The review page's Decline & Counter sends a TRADE_DECLINE whose
+ * `relatedTransactionId` names the offer. On success it opens
+ * /football/team/trade/?leagueId&seasonId&teamId=<proposer>&fromTeamId=<ours>&step=1, the builder
+ * trade_builder.js fills, whose sendTrade passes no related id. The only TRADE_PROPOSAL the client
+ * sends with one is a cancel (`executionType: "CANCEL"`).
+ *
+ * Not yet: the flow has never been seen on the wire. Set this only in a change that cites a
+ * captured Decline & Counter (the decline body, the counter body, and the pending and history rows
+ * that follow) and adds them as fixtures. See docs/espn/trades.md "Countering: Decline & Counter".
  */
 const COUNTER_LINKAGE_VERIFIED = false;
 

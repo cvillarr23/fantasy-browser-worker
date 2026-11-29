@@ -7,6 +7,7 @@ const {
   readRosters,
   readPendingTrades,
   buildTradeProposalBody,
+  buildTradeResponseBody,
   captureWriteArtifact,
 } = require("./espn_api");
 // Read as espnApi.COUNTER_LINKAGE_VERIFIED at submit time, like SELECTORS._verified, so the lock
@@ -17,6 +18,7 @@ const {
   findTradeSubmission,
   claimTradeSubmission,
   finalizeTradeSubmission,
+  markCounterDeclineSent,
   recordTradeOfferFill,
 } = require("../db/execution_log");
 const { PermanentError, requirePlainObjectPayload, withRetryDelay } = require("../errors");
@@ -50,14 +52,22 @@ const { withInstrumentation } = require("../telemetry/instrument");
  *                                   a different note to the manager: the message is in the key).
  *   4. verified selectors         — every TRADE_SUBMIT_SELECTOR_KEYS entry must be listed under
  *                                   espn_selectors.json's `_verified`. They start out unverified.
- *   5. verified counter linkage   — only for an offer that counters an incoming one
- *                                   (relatedTransactionId): espn_api.js's COUNTER_LINKAGE_VERIFIED.
- *                                   ESPN counters by declining the offer and then proposing, and
- *                                   this module doesn't send that decline, so it stays closed.
+ *   5. verified counter flow      — only for an offer that counters an incoming one
+ *                                   (relatedTransactionId): espn_api.js's COUNTER_LINKAGE_VERIFIED,
+ *                                   and every TRADE_COUNTER_SELECTOR_KEYS entry under `_verified`.
  * With any lock closed the run is a dry fill: tick the boxes, verify them, screenshot, and stop on
  * the first screen without clicking Continue. A BrowserContext-wide write guard (covering popups
  * too) aborts every non-GET ESPN request until the instant before the final click, so a
  * mis-identified button still can't send.
+ *
+ * Counters: ESPN has no linked counter. Its "Decline & Counter" declines the offer (a TRADE_DECLINE
+ * naming it), then opens the plain builder, which sends an ordinary proposal with no link
+ * (docs/espn/trades.md). A live counter does the same, in this order: check the offer is still
+ * pending, rehearse the builder fill, claim the key, click Decline & Counter on the review page
+ * with the guard lifted for that one decline only, then fill and send the counter like any other
+ * offer. The decline can't be undone, so a failure after it is never retried: the claim stays
+ * held or is closed as a failure with a note that the offer is already declined. The link between
+ * the two lives only in execution_log (related_transaction_id), which the inbox refresh reads.
  *
  * Idempotency: a real submit is claimed in execution_log (advisory-locked, keyed on offer_key)
  * BEFORE the click. A redelivery of an offer already `submitted` is a no-op. When a click's
@@ -87,8 +97,21 @@ const TRADE_SUBMIT_SELECTOR_KEYS = [
   "trade_submit_button",
 ];
 
+// Selectors a live counter also depends on. Clicking Decline & Counter declines the offer for good.
+const TRADE_COUNTER_SELECTOR_KEYS = ["trade_decline_and_counter_button"];
+
 const SOURCES = new Set(["counter_offer", "proposal", "manual"]);
 const SUBMIT_RESPONSE_TIMEOUT_MS = 30000;
+const DECLINE_RESPONSE_TIMEOUT_MS = 30000;
+const TRADE_REVIEW_NAV_TIMEOUT_MS = 20000;
+const DECLINE_BUTTON_TIMEOUT_MS = 10000;
+// How long to wait for the review page to hand off to the builder after its decline. The fill
+// navigates to the builder itself either way, so a slow hand-off only costs this wait.
+const COUNTER_BUILDER_HANDOFF_TIMEOUT_MS = 10000;
+const TRADE_BUILDER_PATH = /\/football\/team\/trade\/?(\?|$)/;
+// How much of ESPN's response body a write artifact keeps, and how much an error message quotes.
+const ARTIFACT_RESPONSE_SNIPPET_CHARS = 500;
+const ERROR_DETAIL_SNIPPET_CHARS = 300;
 
 function dryRunLockMessage(source) {
   if (source === "TRADE_DRY_RUN") return "TRADE_DRY_RUN is not explicitly false";
@@ -100,9 +123,10 @@ function isSubmitArmed() {
   return /^(1|true|yes)$/i.test((process.env.TRADE_SUBMIT_ENABLED || "").trim());
 }
 
-function unverifiedSubmitSelectors() {
+function unverifiedSubmitSelectors({ counter }) {
   const verified = new Set(SELECTORS._verified.keys);
-  return TRADE_SUBMIT_SELECTOR_KEYS.filter((key) => !verified.has(key));
+  const keys = counter ? [...TRADE_SUBMIT_SELECTOR_KEYS, ...TRADE_COUNTER_SELECTOR_KEYS] : TRADE_SUBMIT_SELECTOR_KEYS;
+  return keys.filter((key) => !verified.has(key));
 }
 
 function requireNonEmpty(value, label) {
@@ -194,8 +218,8 @@ function normalizeTradeOffer(raw) {
  * within each side, so LLM re-ordering doesn't change it, but the sides stay distinct, so a
  * mirrored trade does. The note to the other manager is included: approving an offer approves
  * exactly what they'll read, so a redelivered message with an edited note can't ride an old key.
- * A counter's relatedTransactionId is appended, because it decides which incoming offer ESPN marks
- * countered. An unlinked offer keeps its original key. threadRootId is tracing only and is not in
+ * A counter's relatedTransactionId is appended, because it decides which incoming offer is declined
+ * before the counter goes out. An unlinked offer keeps its original key. threadRootId is tracing only and is not in
  * the key.
  */
 function computeOfferKey(offer) {
@@ -224,6 +248,15 @@ function buildTradeBuilderUrl({ leagueId, seasonId, fromTeamId, toTeamId }) {
   );
 }
 
+// The incoming offer's review page, where Accept, Decline and Decline & Counter live
+// (docs/espn/trades.md "Countering: Decline & Counter").
+function buildTradeReviewUrl({ leagueId, relatedTransactionId }) {
+  return (
+    `https://fantasy.espn.com/football/tradereview?leagueId=${encodeURIComponent(leagueId)}` +
+    `&transactionId=${encodeURIComponent(relatedTransactionId)}`
+  );
+}
+
 function requireApproval(approval, offerKey) {
   if (approval === null || typeof approval !== "object" || Array.isArray(approval)) {
     throw new PermanentError("[Trade Builder] approval must be an object.");
@@ -245,14 +278,24 @@ function requireApproval(approval, offerKey) {
  * Page. Installed for every run, dry or live; on a live run it is lifted only immediately before
  * the final click, so nothing earlier in the flow (a tick, Continue) can send. OPTIONS is let
  * through: a CORS preflight writes nothing, and blocking it could break the page's own reads.
+ *
+ * allowWrites(only) lifts the guard for the writes `only({method, url, postData})` accepts, and
+ * keeps blocking the rest. A counter's decline goes through this way. blockWrites() puts the guard
+ * back.
  */
 async function installWriteGuard(target) {
   const guard = {
     blocked: [],
     allowed: [],
     writesAllowed: false,
-    allowWrites() {
+    allowFilter: null,
+    allowWrites(only = null) {
       guard.writesAllowed = true;
+      guard.allowFilter = only;
+    },
+    blockWrites() {
+      guard.writesAllowed = false;
+      guard.allowFilter = null;
     },
   };
 
@@ -270,7 +313,7 @@ async function installWriteGuard(target) {
     if (!isEspnWrite) return route.continue();
 
     const record = { method, url: request.url(), postData: request.postData() };
-    if (!guard.writesAllowed) {
+    if (!guard.writesAllowed || (guard.allowFilter && !guard.allowFilter(record))) {
       guard.blocked.push(record);
       logger.warn(`[Trade Builder] Write guard blocked ${method} ${record.url}`);
       return route.abort("blockedbyclient");
@@ -324,6 +367,61 @@ function isTradeProposalResponse(response, offer) {
   );
 }
 
+/**
+ * Whether a request is the decline ESPN's Decline & Counter sends for the offer this counters:
+ * a TRADE_DECLINE from our team whose relatedTransactionId names that offer (frontend bundle,
+ * TransactionService.declineTrade). It is the only write the guard lets through before the
+ * counter's own submit.
+ */
+function isCounterDeclineRequest({ method, url, postData }, offer) {
+  if (method !== "POST" || !TRANSACTIONS_URL.test(url)) return false;
+  const body = parseJson(postData);
+  return (
+    body !== null &&
+    body.type === "TRADE_DECLINE" &&
+    String(body.teamId) === String(offer.fromTeamId) &&
+    String(body.relatedTransactionId) === String(offer.relatedTransactionId)
+  );
+}
+
+function isCounterDeclineResponse(response, offer) {
+  const request = response.request();
+  return isCounterDeclineRequest(
+    { method: request.method(), url: response.url(), postData: request.postData() },
+    offer,
+  );
+}
+
+/**
+ * Where the decline the click actually sent differs from buildTradeResponseBody's decline. Only
+ * the fields that identify the decline are compared. The comment and any "dealbreaker" items come
+ * from the review page's form, which the worker leaves empty, so they are recorded, not judged.
+ */
+function diffDeclineBody(postData, offer) {
+  const actual = parseJson(postData);
+  if (actual === null) return ["request body is not JSON"];
+  const expected = buildTradeResponseBody({
+    action: "decline",
+    teamId: offer.fromTeamId,
+    transactionId: offer.relatedTransactionId,
+  });
+  const mismatches = [];
+  for (const key of ["isLeagueManager", "teamId", "type", "executionType"]) {
+    if (actual[key] !== expected[key]) {
+      mismatches.push(`${key}: sent ${JSON.stringify(actual[key])}, expected ${JSON.stringify(expected[key])}`);
+    }
+  }
+  if (String(actual.relatedTransactionId) !== String(offer.relatedTransactionId)) {
+    mismatches.push(
+      `relatedTransactionId: sent ${JSON.stringify(actual.relatedTransactionId)}, expected ${offer.relatedTransactionId}`,
+    );
+  }
+  for (const key of ["memberId", "scoringPeriodId"]) {
+    if (actual[key] === undefined) mismatches.push(`${key}: missing`);
+  }
+  return mismatches;
+}
+
 // "playerId:from>to" for each TRADE item, sorted: the offer's identity as ESPN stores it.
 function tradeItemKeys(items) {
   return (items || [])
@@ -348,8 +446,8 @@ const CLAIM_CLOCK_SKEW_MS = 60000;
  * `claimedAt` (the claim is written before the click), and whose comment, when ESPN lists one, is
  * `comment`. Without the last two, an older pending offer for the same players, or one with a
  * different note (a different offer_key), would "confirm" a submit that never went out. A missing
- * or unparseable proposedDate is no match. A counter also needs ESPN's own relatedTransactionId to
- * name the offer it answers: an unlinked look-alike is a new proposal, not that counter. Throws
+ * or unparseable proposedDate is no match. A counter is matched the same way: ESPN's counter is an
+ * ordinary proposal that names nothing, so the link comes from execution_log, not this row. Throws
  * when the read fails.
  */
 async function findPendingOffer(context, offer, { claimedAt, comment }) {
@@ -368,9 +466,7 @@ async function findPendingOffer(context, offer, { claimedAt, comment }) {
         t.proposingTeamId === String(offer.fromTeamId) &&
         JSON.stringify(tradeItemKeys(t.items)) === want &&
         new Date(t.proposedDate ?? NaN).getTime() >= notBefore &&
-        (!("comment" in t) || (t.comment ?? "") === (comment ?? "")) &&
-        (offer.relatedTransactionId === null ||
-          String(t.relatedTransactionId) === offer.relatedTransactionId),
+        (!("comment" in t) || (t.comment ?? "") === (comment ?? "")),
     ) ?? null
   );
 }
@@ -379,6 +475,7 @@ async function findPendingOffer(context, offer, { claimedAt, comment }) {
  * Where the body the click actually sent differs from buildTradeProposalBody's inference (#124).
  * Recorded on every live submit, so the first one verifies the REST body before anything relies on
  * it. memberId/scoringPeriodId/expirationDate values aren't known here, so only their presence is.
+ * A counter's body is expected without relatedTransactionId, as ESPN's own builder sends it.
  */
 function diffProposalBody(postData, offer, messageAttached) {
   const actual = parseJson(postData);
@@ -390,7 +487,6 @@ function diffProposalBody(postData, offer, messageAttached) {
     outgoingPlayerIds: offer.outgoingPlayerIds,
     expirationDate: Date.now(),
     comment: messageAttached ? offer.message : "",
-    relatedTransactionId: offer.relatedTransactionId,
   });
   const mismatches = [];
   for (const key of ["isLeagueManager", "teamId", "type", "executionType", "comment", "relatedTransactionId"]) {
@@ -456,9 +552,14 @@ async function reconcileStuckSubmission(existing, offer, { label, offerKey, prov
   const why = readFailure
     ? `the pending-trades read failed (${readFailure.message})`
     : "it is not among ESPN's pending trades (it may have been accepted, declined or expired)";
+  // A counter's attempt may have stopped between its decline and its proposal.
+  const declineNote = offer.relatedTransactionId
+    ? ` ESPN offer ${offer.relatedTransactionId} may already be declined for this counter` +
+      (existing.decline_sent_at ? ` (decline sent ${existing.decline_sent_at}).` : ".")
+    : "";
   throw new PermanentError(
     `${label} Offer ${offerKey} has an earlier submit attempt (row ${existing.id}) whose ` +
-      `outcome was never confirmed, and ${why}. Verify in ESPN before re-approving; not re-clicking.`,
+      `outcome was never confirmed, and ${why}.${declineNote} Verify in ESPN before re-approving; not re-clicking.`,
   );
 }
 
@@ -677,6 +778,119 @@ function unknownOutcome(label, offerKey, detail) {
 }
 
 /**
+ * A live counter starts only while the offer it answers is still pending to us. Afterwards that
+ * offer may already be declined, so a re-approval after a failed attempt stops here instead of
+ * declining twice or sending a counter to an offer that is gone.
+ */
+async function requireCounteredOfferPending(context, offer, label) {
+  const { trades } = await readPendingTrades(context, {
+    leagueId: offer.leagueId,
+    seasonId: offer.seasonId,
+    teamId: offer.fromTeamId,
+  });
+  const pending = trades.some(
+    (t) =>
+      String(t.id) === offer.relatedTransactionId &&
+      t.type === "TRADE_PROPOSAL" &&
+      t.proposingTeamId === String(offer.toTeamId),
+  );
+  if (!pending) {
+    throw new PermanentError(
+      `${label} Offer ${offer.relatedTransactionId} from team ${offer.toTeamId} is no longer pending in ESPN, ` +
+        "so there is nothing to counter. Nothing was sent.",
+    );
+  }
+}
+
+/**
+ * Clicks Decline & Counter on the countered offer's review page, with the guard lifted for that
+ * decline only, and waits for ESPN's answer. Calls `onClick` just before the click, so the caller
+ * knows a decline may be out. Returns the decline write the guard let through, once ESPN accepted
+ * it; the guard is closed again by then. A definite rejection (4xx other than 429) throws a PermanentError with `declineRefused`
+ * set: nothing was declined. Any other ending throws with `declineOutcomeUnknown` set: the offer
+ * may already be declined.
+ */
+async function declineForCounter(page, guard, offer, { label, trackingId, onClick }) {
+  await page.goto(buildTradeReviewUrl(offer), {
+    waitUntil: "domcontentloaded",
+    timeout: TRADE_REVIEW_NAV_TIMEOUT_MS,
+  });
+  const button = page.locator(SELECTORS.trade_decline_and_counter_button).first();
+  await button.waitFor({ state: "visible", timeout: DECLINE_BUTTON_TIMEOUT_MS });
+
+  const unknown = (detail) => {
+    const error = new PermanentError(
+      `${label} Clicked Decline & Counter on offer ${offer.relatedTransactionId} but ${detail}. ` +
+        "The offer may already be declined; the counter was not sent. Check ESPN before doing anything else.",
+    );
+    error.declineOutcomeUnknown = true;
+    return error;
+  };
+
+  const responsePromise = page.waitForResponse((response) => isCounterDeclineResponse(response, offer), {
+    timeout: DECLINE_RESPONSE_TIMEOUT_MS,
+  });
+  responsePromise.catch(() => {});
+  guard.allowWrites((request) => isCounterDeclineRequest(request, offer));
+  let response;
+  try {
+    onClick();
+    try {
+      await button.click();
+    } catch (clickError) {
+      throw unknown(`the click itself failed (${clickError.message})`);
+    }
+    try {
+      response = await responsePromise;
+    } catch (waitError) {
+      throw unknown(`saw no ESPN decline response (${waitError.message})`);
+    }
+  } finally {
+    guard.blockWrites();
+  }
+
+  const text = await response.text().catch(() => "");
+  const bodyMismatches = diffDeclineBody(response.request().postData(), offer);
+  if (bodyMismatches.length > 0) {
+    logger.warn(`${label} ESPN's counter decline body differs from buildTradeResponseBody: ${bodyMismatches.join("; ")}`);
+  }
+  captureWriteArtifact({
+    kind: "trade_counter_decline",
+    trackingId,
+    leagueId: offer.leagueId,
+    teamId: offer.fromTeamId,
+    url: response.url(),
+    requestBody: response.request().postData(),
+    bodyMismatches,
+    responseStatus: response.status(),
+    responseOk: response.ok(),
+    responseBodySnippet: text.slice(0, ARTIFACT_RESPONSE_SNIPPET_CHARS),
+    otherWrites: guard.allowed,
+  });
+
+  if (!response.ok()) {
+    const status = response.status();
+    const detail = `ESPN answered HTTP ${status}: ${text.slice(0, ERROR_DETAIL_SNIPPET_CHARS)}`;
+    if (status >= 400 && status < 500 && status !== 429) {
+      const refusal = new PermanentError(
+        `${label} ESPN refused to decline offer ${offer.relatedTransactionId} for the counter. ${detail}. Nothing was sent.`,
+      );
+      refusal.declineRefused = true;
+      throw refusal;
+    }
+    throw unknown(detail);
+  }
+
+  // ESPN's page moves on to the builder by itself; the fill navigates there either way.
+  try {
+    await page.waitForURL(TRADE_BUILDER_PATH, { timeout: COUNTER_BUILDER_HANDOFF_TIMEOUT_MS });
+  } catch (handoffError) {
+    logger.warn(`${label} The review page did not open the trade builder after the decline (${handoffError.message}); opening it directly`);
+  }
+  return guard.allowed.find((write) => isCounterDeclineRequest(write, offer)) ?? null;
+}
+
+/**
  * Fills (and, with every lock open, submits) one trade offer. See the file header for the gate.
  *
  * opts.session: reuse a caller's already-open session (trade_bot.js does, to avoid a second
@@ -709,12 +923,13 @@ async function submitTradeOffer(
   const tradeDryRun = resolveTradeDryRun(true);
   if (tradeDryRun.dryRun) closedLocks.push(dryRunLockMessage(tradeDryRun.source));
   if (!isSubmitArmed()) closedLocks.push("TRADE_SUBMIT_ENABLED is not true");
-  const unverified = unverifiedSubmitSelectors();
+  const isCounter = offer.relatedTransactionId !== null;
+  const unverified = unverifiedSubmitSelectors({ counter: isCounter });
   if (unverified.length > 0) {
     closedLocks.push(`selectors not yet verified: ${unverified.join(", ")}`);
   }
-  if (offer.relatedTransactionId && !espnApi.COUNTER_LINKAGE_VERIFIED) {
-    closedLocks.push("ESPN counter linkage (relatedTransactionId) not yet verified");
+  if (isCounter && !espnApi.COUNTER_LINKAGE_VERIFIED) {
+    closedLocks.push("ESPN counter linkage (Decline & Counter) not yet verified by a capture");
   }
   if (!approval) closedLocks.push("no approval for this offer");
   const live = closedLocks.length === 0;
@@ -770,7 +985,14 @@ async function submitTradeOffer(
   let session = providedSession || null;
   let screenshotPath = null;
   let claim = null;
+  let claimedAt = null;
   let clicked = false;
+  // A live counter's decline: null before the click, "unknown" from the click until ESPN answers,
+  // "sent" once it accepted. It can't be undone, so it changes how every later failure is recorded.
+  let decline = null;
+  // The decline write itself, and whether execution_log's decline_sent_at stamp failed to write.
+  let declineWrite = null;
+  let declineStampFailed = false;
   try {
     if (ownsSession) {
       session = (await createSessionFromStoredState()) ?? (await createAuthenticatedSession());
@@ -790,10 +1012,12 @@ async function submitTradeOffer(
     requireOnRoster(offer.outgoingPlayerIds, ours, offer.fromTeamId);
 
     const guard = await installWriteGuard(context);
-    await fillTradeBuilder(page, offer, {
-      incoming: theirs.nameByPlayerId,
-      outgoing: ours.nameByPlayerId,
-    }, { sessionStartedAt: session.startedAt });
+    const names = { incoming: theirs.nameByPlayerId, outgoing: ours.nameByPlayerId };
+    const counterLive = live && isCounter;
+    if (counterLive) await requireCounteredOfferPending(context, offer, label);
+    // For a live counter this fill is a rehearsal: every row must resolve and tick before the
+    // irreversible decline. The counter itself is filled again after it.
+    await fillTradeBuilder(page, offer, names, { sessionStartedAt: session.startedAt });
 
     const snapshotLabel = `trade-offer-${offerKey}`;
     screenshotPath = (await captureDebugSnapshot(page, snapshotLabel)) ?? null;
@@ -824,6 +1048,49 @@ async function submitTradeOffer(
       };
     }
 
+    // Claimed before the first write that can't be taken back: the decline for a counter, the
+    // final click otherwise. Returns a result when another attempt already holds the key.
+    const claimKey = async () => {
+      claimedAt = Date.now();
+      claim = await claimTradeSubmission(offerKey, { ...record, screenshotPath });
+      if (claim.claimed) return null;
+      if (claim.existing === "submitted") {
+        logger.info(`${label} Offer ${offerKey} was submitted by a concurrent attempt. No-op.`);
+        return { status: "already_submitted", offerKey, dryRun: false, screenshotPath };
+      }
+      throw new PermanentError(
+        `${label} Offer ${offerKey} is already mid-submit elsewhere, outcome unconfirmed. ` +
+          "Verify in ESPN before re-approving; not re-clicking.",
+      );
+    };
+
+    if (counterLive) {
+      const concurrent = await claimKey();
+      if (concurrent) return concurrent;
+      try {
+        declineWrite = await declineForCounter(page, guard, offer, {
+          label,
+          trackingId,
+          onClick: () => {
+            decline = "unknown";
+          },
+        });
+      } catch (declineError) {
+        if (declineError.declineRefused) decline = null;
+        throw declineError;
+      }
+      decline = "sent";
+      if (!(await markCounterDeclineSent(claim.id))) {
+        // The claim stays `submitting`, which the inbox already treats as a counter in flight; the
+        // time is kept in the logs and the proposal's artifact instead.
+        declineStampFailed = true;
+        logger.error(`${label} Offer ${offer.relatedTransactionId} was declined for counter ${offerKey} at ${new Date().toISOString()}, but execution_log row ${claim.id} could not record it`);
+      }
+      logger.info(`${label} Declined offer ${offer.relatedTransactionId} for the counter; sending counter ${offerKey}.`);
+      await fillTradeBuilder(page, offer, names, { sessionStartedAt: session.startedAt });
+      await captureDebugSnapshot(page, `${snapshotLabel}-counter`);
+    }
+
     await page.locator(SELECTORS.trade_continue_button).first().click();
     const submitButton = page.locator(SELECTORS.trade_submit_button).first();
     await submitButton.waitFor({ state: "visible", timeout: 10000 });
@@ -847,17 +1114,9 @@ async function submitTradeOffer(
       }
     }
 
-    const claimedAt = Date.now();
-    claim = await claimTradeSubmission(offerKey, { ...record, screenshotPath });
-    if (!claim.claimed) {
-      if (claim.existing === "submitted") {
-        logger.info(`${label} Offer ${offerKey} was submitted by a concurrent attempt. No-op.`);
-        return { status: "already_submitted", offerKey, dryRun: false, screenshotPath };
-      }
-      throw new PermanentError(
-        `${label} Offer ${offerKey} is already mid-submit elsewhere, outcome unconfirmed. ` +
-          "Verify in ESPN before re-approving; not re-clicking.",
-      );
+    if (!claim) {
+      const concurrent = await claimKey();
+      if (concurrent) return concurrent;
     }
 
     const responsePromise = page.waitForResponse(
@@ -933,16 +1192,20 @@ async function submitTradeOffer(
       bodyMismatches,
       responseStatus: response.status(),
       responseOk: response.ok(),
-      responseBodySnippet: text.slice(0, 500),
-      otherWrites: guard.allowed,
+      responseBodySnippet: text.slice(0, ARTIFACT_RESPONSE_SNIPPET_CHARS),
+      otherWrites: guard.allowed.filter((write) => write !== declineWrite),
+      ...(declineWrite ? { declineWrite } : {}),
+      ...(declineStampFailed ? { declineStampFailed } : {}),
     });
 
     if (!response.ok()) {
       const status = response.status();
-      const detail = `ESPN answered HTTP ${status}: ${text.slice(0, 300)}`;
+      const detail = `ESPN answered HTTP ${status}: ${text.slice(0, ERROR_DETAIL_SNIPPET_CHARS)}`;
       // Only a 4xx (not 429) is a definite rejection. A 5xx or 429 might still have landed.
       if (status >= 400 && status < 500 && status !== 429) {
-        const rejection = `${label} ESPN rejected offer ${offerKey}. ${detail}`;
+        const declined =
+          decline === "sent" ? ` ESPN offer ${offer.relatedTransactionId} was already declined for this counter.` : "";
+        const rejection = `${label} ESPN rejected offer ${offerKey}. ${detail}${declined}`;
         await finalizeTradeSubmission(claim.id, "failure", rejection);
         throw new PermanentError(rejection);
       }
@@ -975,9 +1238,14 @@ async function submitTradeOffer(
     if (session && session.page) {
       await captureDebugSnapshot(session.page, "trade-offer-failure");
     }
-    if (claim && claim.claimed && !clicked) {
-      // Claimed but never clicked: definitely nothing sent, so free the key for a retry.
-      await finalizeTradeSubmission(claim.id, "failure", error.message);
+    if (claim && claim.claimed && !clicked && decline !== "unknown") {
+      // Claimed but the offer itself was never clicked: definitely not sent, so free the key. A
+      // counter whose decline went out says so, since the countered offer is gone for good.
+      const reason =
+        decline === "sent"
+          ? `ESPN offer ${offer.relatedTransactionId} was already declined for this counter, but the counter was not sent: ${error.message}`
+          : error.message;
+      await finalizeTradeSubmission(claim.id, "failure", reason);
     } else if (!claim) {
       await recordTradeOfferFill({
         ...record,
@@ -1011,7 +1279,8 @@ async function submitTradeOffer(
  *
  * Without `approval` this is a dry fill. Use it to stage an offer and get its offer_key and a
  * screenshot to review. A staged counter keeps its link to the incoming thread but never changes
- * the inbox: only ESPN's own relatedTransactionId, seen by the inbox refresh, marks it countered.
+ * the inbox. Only a sent counter does: the inbox refresh reads ESPN's decline of the offer and this
+ * row's related_transaction_id, and marks the offer countered.
  */
 async function executeTradeSubmission(payload) {
   requirePlainObjectPayload(payload, "[Trade Builder]");
@@ -1166,6 +1435,9 @@ if (require.main === module) {
 
 module.exports = {
   TRADE_SUBMIT_SELECTOR_KEYS,
+  TRADE_COUNTER_SELECTOR_KEYS,
+  buildTradeReviewUrl,
+  isCounterDeclineRequest,
   normalizeTradeOffer,
   computeOfferKey,
   buildTradeBuilderUrl,

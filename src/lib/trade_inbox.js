@@ -565,6 +565,42 @@ function isCancelRow(row) {
   return row.type === "TRADE_PROPOSAL" && row.executionType === "CANCEL";
 }
 
+const NO_COUNTER_LINKS = new Map();
+
+// Far longer than one counter send takes (decline, fill retries and the submit wait add up to a
+// few minutes), so a claim still unconfirmed after this is stuck, not in progress.
+const COUNTER_SEND_STUCK_AFTER_MS = 30 * 60 * 1000;
+
+/** Whether a counter claim (a findCounterLinks entry) has been unconfirmed too long to be in flight. */
+function isStuckCounterSend(link, now) {
+  if (link.sent) return false;
+  const since = new Date(link.declineSentAt ?? link.claimedAt ?? NaN).getTime();
+  // An unreadable time can't prove the send is still running, so it counts as stuck.
+  return Number.isNaN(since) || now.getTime() - since >= COUNTER_SEND_STUCK_AFTER_MS;
+}
+
+/**
+ * ESPN rows with our counters linked to the offers they answer. ESPN's counter is an ordinary
+ * proposal that names nothing, so the link comes from `counters` (execution_log's
+ * findCounterLinks: countered offer id -> {counterTransactionId, sent}). Each of our unlinked
+ * proposals whose id is a recorded counter gets that offer as its relatedTransactionId, and
+ * `counterLinkedBy: "worker_record"` to say where the link came from. Everything downstream
+ * (resolveExit, resolveCounter, thread roots) then reads it like a link ESPN sent. A row ESPN
+ * already links is left alone.
+ */
+function linkOurCounters(rows, counters) {
+  if (!rows || counters.size === 0) return rows;
+  const countered = new Map();
+  for (const [offerId, link] of counters) {
+    if (link.counterTransactionId) countered.set(String(link.counterTransactionId), offerId);
+  }
+  return rows.map((row) => {
+    const offerId = countered.get(String(row.id));
+    if (!offerId || row.type !== "TRADE_PROPOSAL" || isCancelRow(row) || row.relatedTransactionId != null) return row;
+    return { ...row, relatedTransactionId: offerId, counterLinkedBy: "worker_record" };
+  });
+}
+
 function statusFromRelated(row) {
   if (isCancelRow(row)) return STATUS.WITHDRAWN;
   switch (row.type) {
@@ -588,8 +624,18 @@ function statusFromRelated(row) {
  * history row) wins over the expiry clock. An unexplained disappearance only closes the entry
  * after MISSED_READS_BEFORE_CLOSE reads. An entry we are responding to is never retired here:
  * the response executor owns it until it reconciles.
+ *
+ * A TRADE_DECLINE naming the entry is how ESPN's Decline & Counter ends an offer, so it reads as
+ * countered when we hold a counter for it: a pending one in `outgoing`, or one `counters`
+ * (execution_log's links, see linkOurCounters) records as sent. While our counter is still
+ * mid-send the entry is left as it is for the next refresh to settle. A counter claim still
+ * unconfirmed after COUNTER_SEND_STUCK_AFTER_MS is stuck, not mid-send: the decline did happen, so
+ * the entry reads as declined, and the reason names the claim for a person to reconcile.
  */
-function resolveExit(entry, { now, history, outgoing, pendingCounterReason = "our counter is pending" }) {
+function resolveExit(
+  entry,
+  { now, history, outgoing, counters = NO_COUNTER_LINKS, pendingCounterReason = "our counter is pending" },
+) {
   if (entry.status === STATUS.RESPONDING || FINISHED_STATUSES.has(entry.status)) return null;
   const id = entry.espn_transaction_id;
   const related = history.filter((row) => String(row.relatedTransactionId) === id);
@@ -599,11 +645,26 @@ function resolveExit(entry, { now, history, outgoing, pendingCounterReason = "ou
     return executed ? { status: STATUS.ACCEPTED, missed_reads: 0, exit_reason: "accept executed" } : null;
   }
 
+  const counterPending = outgoing.some((t) => String(t.relatedTransactionId) === id);
   for (const row of [...related].reverse()) {
     const status = statusFromRelated(row);
+    if (status === STATUS.DECLINED && row.type === "TRADE_DECLINE") {
+      const link = counters.get(id);
+      if (counterPending || link?.sent) {
+        return { status: STATUS.COUNTERED, missed_reads: 0, exit_reason: "declined for our counter" };
+      }
+      if (link && !isStuckCounterSend(link, now)) return null;
+      if (link) {
+        return {
+          status: STATUS.DECLINED,
+          missed_reads: 0,
+          exit_reason: `declined; our counter (execution_log row ${link.ledgerId}) was never confirmed sent`,
+        };
+      }
+    }
     if (status) return { status, missed_reads: 0, exit_reason: `${row.type} ${row.status ?? ""}`.trim() };
   }
-  if (outgoing.some((t) => String(t.relatedTransactionId) === id)) {
+  if (counterPending) {
     return { status: STATUS.COUNTERED, missed_reads: 0, exit_reason: pendingCounterReason };
   }
   const own = history.find((row) => String(row.id) === id);
@@ -652,7 +713,8 @@ function toCounterRecord(trade, ourTeamId, now) {
  * counter sent and answered between two refreshes is only in the history, as our TRADE_PROPOSAL
  * related to the entry. `history` is null when its read failed, and then only the pending read
  * counts. ESPN's own client never puts this link on a counter (it declines the offer, then sends
- * an unlinked proposal), so it only appears once our counter flow records it.
+ * an unlinked proposal), so the rows passed here carry the link linkOurCounters adds from our
+ * records.
  */
 function resolveCounter(entry, { now, history, accepts, incoming, outgoing, ourTeamId }) {
   const id = entry.espn_transaction_id;
@@ -867,6 +929,8 @@ module.exports = {
   shadowPolicy,
   resolveExit,
   resolveOutgoingOffer,
+  linkOurCounters,
+  isStuckCounterSend,
   buildNegotiationPayload,
   UNSETTLED_COUNTER_STATUSES,
   toCounterRecord,
