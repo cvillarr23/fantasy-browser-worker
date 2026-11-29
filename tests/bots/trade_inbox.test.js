@@ -83,6 +83,7 @@ beforeEach(() => {
     notify: jest.fn(async () => "sent"),
     fetchSubmittedOffers: jest.fn().mockResolvedValue([]),
     findTransactionIds: jest.fn().mockResolvedValue(new Map()),
+    findCounterLinks: jest.fn().mockResolvedValue(new Map()),
     reportResolution: jest.fn().mockResolvedValue({ result: "ok", duplicate: false }),
   };
 });
@@ -468,6 +469,43 @@ describe("refreshTradeInbox", () => {
       ...mergeEntry(null, toInboxEntry(trade({ id: "root" }), "8"), NOW),
       status: STATUS.COUNTERED,
       our_counter: counter,
+    });
+
+    describe("sent the way ESPN counters: a decline, then an unlinked proposal", () => {
+      const open = () => mergeEntry(null, toInboxEntry(trade({ id: "root" }), "8"), NOW);
+      const declineRow = { id: "dec-1", type: "TRADE_DECLINE", status: "EXECUTED", relatedTransactionId: "root" };
+
+      it("marks the offer countered from ESPN's decline and records our counter from execution_log's link", async () => {
+        deps.store = memoryStore([open()]);
+        deps.readPending.mockResolvedValue({ trades: [ourCounter({ relatedTransactionId: undefined })] });
+        deps.readHistory.mockResolvedValue([declineRow]);
+        deps.findCounterLinks.mockResolvedValue(new Map([["root", { counterTransactionId: "ours-1", sent: true }]]));
+
+        const result = await refreshTradeInbox({ persist: true }, deps);
+
+        expect(deps.findCounterLinks).toHaveBeenCalledWith({ leagueId: "1234567890" });
+        expect(deps.store.rows.get("root")).toMatchObject({
+          status: STATUS.COUNTERED,
+          exit_reason: "declined for our counter",
+          our_counter: { espn_transaction_id: "ours-1", status: STATUS.OPEN },
+        });
+        expect(result.counterUpdates).toEqual([{ id: "root", status: STATUS.OPEN }]);
+      });
+
+      it("reads the same decline as declined when we sent no counter", async () => {
+        deps.store = memoryStore([open()]);
+        deps.readPending.mockResolvedValue({ trades: [] });
+        deps.readHistory.mockResolvedValue([declineRow]);
+
+        await refreshTradeInbox({ persist: true }, deps);
+
+        expect(deps.store.rows.get("root")).toMatchObject({ status: STATUS.DECLINED });
+      });
+
+      it("reads no counter links on a read-only check", async () => {
+        await refreshTradeInbox({ persist: false }, deps);
+        expect(deps.findCounterLinks).not.toHaveBeenCalled();
+      });
     });
 
     it("records our pending counter on the entry it counters without changing its status", async () => {

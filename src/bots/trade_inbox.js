@@ -22,7 +22,7 @@ const { createAuthenticatedSession, createSessionFromStoredState } = require("./
 const { readPendingTrades, readTradeHistory } = require("./espn_api");
 const { readSeason, resolvePeriod } = require("./trade_scan");
 const { loadInbox, updateEntry, setTriage } = require("../db/trade_inbox");
-const { findSubmittedTransactionIds } = require("../db/execution_log");
+const { findSubmittedTransactionIds, findCounterLinks } = require("../db/execution_log");
 const { fetchSubmittedOutgoingOffers } = require("../lib/pending_offers");
 const { notify } = require("../lib/notify");
 const { publishJobEvent } = require("../queue/events");
@@ -43,6 +43,7 @@ const {
   rankInbox,
   shadowPolicy,
   resolveExit,
+  linkOurCounters,
   resolveOutgoingOffer,
   UNSETTLED_COUNTER_STATUSES,
   resolveCounter,
@@ -132,6 +133,7 @@ const defaultDeps = () => ({
   emitEvent: publishJobEvent,
   fetchSubmittedOffers: fetchSubmittedOutgoingOffers,
   findTransactionIds: findSubmittedTransactionIds,
+  findCounterLinks,
   reportResolution: postOfferResolution,
 });
 
@@ -275,7 +277,11 @@ async function refreshTradeInbox({ persist = true } = {}, overrides = {}) {
   const session = await deps.openSession();
   try {
     const { trades } = await deps.readPending(session.context, { leagueId, seasonId: String(season), teamId });
-    const { incoming, outgoing, accepts } = splitPendingTrades(trades, teamId);
+    // ESPN's counters name nothing, so our own records link each of ours to the offer it answers.
+    const counters = persist ? await deps.findCounterLinks({ leagueId }) : new Map();
+    const split = splitPendingTrades(trades, teamId);
+    const { incoming, accepts } = split;
+    const outgoing = linkOurCounters(split.outgoing, counters);
 
     const stored = persist ? await deps.store.load({ leagueId }) : [];
     const storedById = new Map(stored.map((e) => [e.espn_transaction_id, e]));
@@ -308,7 +314,7 @@ async function refreshTradeInbox({ persist = true } = {}, overrides = {}) {
     let history = null;
     if (persist && (missing.length > 0 || unthreadedReply || counterNeedsHistory)) {
       try {
-        history = await deps.readHistory(session.context, { leagueId, seasonId: String(season) });
+        history = linkOurCounters(await deps.readHistory(session.context, { leagueId, seasonId: String(season) }), counters);
       } catch (error) {
         logger.warn(`[Trade Inbox] Trade history read failed; leaving vanished offers and counters for next time: ${error.message}`);
       }
@@ -380,7 +386,7 @@ async function refreshTradeInbox({ persist = true } = {}, overrides = {}) {
       for (const gone of history ? missing : []) {
         let exitStatus = null;
         const saved = await deps.store.update(gone.espn_transaction_id, scope, (current) => {
-          const exit = current && resolveExit(current, { now, history: [...history, ...accepts], outgoing });
+          const exit = current && resolveExit(current, { now, history: [...history, ...accepts], outgoing, counters });
           if (!exit) return null;
           if (exit.status !== current.status) exitStatus = exit.status;
           return { ...current, status: exit.status, missed_reads: exit.missed_reads, exit_reason: exit.exit_reason ?? current.exit_reason ?? null };

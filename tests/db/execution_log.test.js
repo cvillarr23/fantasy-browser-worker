@@ -12,6 +12,8 @@ const {
   findTradeSubmission,
   claimTradeSubmission,
   finalizeTradeSubmission,
+  markCounterDeclineSent,
+  findCounterLinks,
   findSubmittedTransactionIds,
   recordTradeOfferFill,
   findTradeResponse,
@@ -138,6 +140,50 @@ describe("finalizeTradeSubmission", () => {
   it("never throws: a stale submitting row fails closed on redelivery anyway", async () => {
     pool.query.mockRejectedValue(new Error("boom"));
     await expect(finalizeTradeSubmission(11, "submitted")).resolves.toBeUndefined();
+  });
+});
+
+describe("markCounterDeclineSent", () => {
+  it("stamps the claim's counter_offer without changing its status", async () => {
+    pool.query.mockResolvedValue({ rowCount: 1 });
+    await markCounterDeclineSent(11);
+    const [sql, params] = pool.query.mock.calls[0];
+    expect(sql).toMatch(/jsonb_build_object\('decline_sent_at', now\(\)\)/);
+    expect(sql).not.toMatch(/SET status/);
+    expect(params).toEqual([11]);
+  });
+
+  it("never throws: the claim stays submitting either way", async () => {
+    pool.query.mockRejectedValue(new Error("boom"));
+    await expect(markCounterDeclineSent(11)).resolves.toBeUndefined();
+  });
+});
+
+describe("findCounterLinks", () => {
+  it("maps each countered offer to our counter, newest last so it wins", async () => {
+    pool.query.mockResolvedValue({
+      rows: [
+        { status: "submitted", related_transaction_id: "903", espn_transaction_id: "905" },
+        { status: "submitted", related_transaction_id: "903", espn_transaction_id: "910" },
+        { status: "submitting", related_transaction_id: "904", espn_transaction_id: null },
+      ],
+    });
+
+    await expect(findCounterLinks({ leagueId: "1234567890" })).resolves.toEqual(
+      new Map([
+        ["903", { counterTransactionId: "910", sent: true }],
+        ["904", { counterTransactionId: null, sent: false }],
+      ]),
+    );
+    const [sql, params] = pool.query.mock.calls[0];
+    expect(sql).toMatch(/decline_sent_at' IS NOT NULL/);
+    expect(sql).toMatch(/ORDER BY executed_at/);
+    expect(params).toEqual(["1234567890"]);
+  });
+
+  it("throws on a DB error, so the inbox never reads it as no counters", async () => {
+    pool.query.mockRejectedValue(new Error("connection refused"));
+    await expect(findCounterLinks({ leagueId: "1" })).rejects.toThrow(/connection refused/);
   });
 });
 

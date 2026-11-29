@@ -40,7 +40,13 @@
     "- The OneTrust consent dialog in the same page has its own \"Submit\"/\"Cancel\" buttons and checkbox",
     "  toggles, which is why trade_submit_button is the full \"Send Trade Proposal\" text.",
     "Seen but deliberately NEVER clicked: trade_submit_button. What ESPN sends when it IS clicked is",
-    "still uncaptured (#124); until then a live submit can end as an \"outcome unknown\" fail-closed."
+    "still uncaptured (#124); until then a live submit can end as an \"outcome unknown\" fail-closed.",
+    "",
+    "trade_decline_and_counter_button is the trade review page's \"Decline & Counter\"",
+    "(/football/tradereview?leagueId=<id>&transactionId=<offer>). It is read from the frontend bundle",
+    "(build d7e761657d6d-1.528, 2026-11-29), not a live page, so it is unverified. Clicking it sends a",
+    "TRADE_DECLINE for the offer, which can't be undone. trade_builder.js clicks it only for an approved",
+    "counter with every lock open, and lists it in TRADE_COUNTER_SELECTOR_KEYS."
   ],
 
   "_verified": {
@@ -92,5 +98,6 @@
   "trade_continue_button": "button:has-text(\"Continue\")",
   "trade_submit_button": "button:has-text(\"Send Trade Proposal\")",
   "trade_cancel_button": "button:has-text(\"Cancel Trade\")",
-  "trade_message_input": "textarea[placeholder*=\"Comments to include\"]"
+  "trade_message_input": "textarea[placeholder*=\"Comments to include\"]",
+  "trade_decline_and_counter_button": "button.action-buttons[data-trade-type=\"TRADE_AND_COUNTER\"]"
 }

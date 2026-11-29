@@ -40,7 +40,7 @@ The run reads the offer from core's `GET /v1/trade/offers`, looking for that exa
 - Any other status, such as `awaiting_approval`, `dismissed`, `superseded` or `submitted`: refused with a `PermanentError`. No ESPN session is opened.
 - No offer with that key: refused the same way.
 
-If core can't answer, the run fails and sends nothing. Counter-offers go through the same path, and their `related_transaction_id` keeps the recomputed key and ESPN's link to the incoming offer.
+If core can't answer, the run fails and sends nothing. Counter-offers go through the same path, and their `related_transaction_id` keeps the recomputed key and the link to the incoming offer.
 
 The run reports through `run_log` like the other launcher jobs. It adopts the launcher's `RUN_ID`, its parent is the offer's approval run (itself the child of the scan that staged the offer), or the scan directly for an offer staged without one, its summary records `offerKey` and the result, and a failure raises the failed-run alert. The launcher makes one attempt, because a send is never retried automatically.
 
@@ -68,7 +68,7 @@ League and our team come from `ESPN_LEAGUE_ID` and `ESPN_TEAM_ID`.
 | 2 | `TRADE_SUBMIT_ENABLED` | `true`, `1` or `yes`. |
 | 3 | Approval | `offer_key` equals the key recomputed from the offer. |
 | 4 | Selectors | Every submit selector is listed under `_verified` in `espn_selectors.json`. |
-| 5 | Counter linkage | Only for a counter: `COUNTER_LINKAGE_VERIFIED` is set in `espn_api.js`. |
+| 5 | Counter flow | Only for a counter: `COUNTER_LINKAGE_VERIFIED` is set in `espn_api.js`, and `trade_decline_and_counter_button` is listed under `_verified`. |
 
 Set `TRADE_DRY_RUN=false` to arm trade submissions without arming the other bots: it affects only the trade builder, while waiver sniper, draft clicker, lineup and trade response keep reading `DRY_RUN`. The other locks still apply. The closed-lock message names the variable that decided: `TRADE_DRY_RUN is not explicitly false`, `DRY_RUN is not explicitly false (TRADE_DRY_RUN unset)`, or `TRADE_DRY_RUN and DRY_RUN are unset (dry run by default)`. The "ready for approval" push notification gets its `[dry run]` prefix from the same trade switch.
 
@@ -92,6 +92,17 @@ A browser-wide guard aborts every non-GET ESPN request until the instant before 
 - The result's `messageAttached` says whether ESPN's form had a note field. If not, the note isn't sent.
 - A real send is claimed in `execution_log` under an advisory lock keyed on `offer_key` before the click. A redelivery of a `submitted` offer is a no-op.
 - When the click's outcome is unknown, or a redelivery finds a row stuck at `submitting`, the bot reads ESPN's pending trades. An exact match settles it as submitted. Anything else is a `PermanentError` for a person to check. It never re-clicks on a guess.
+
+## How does it send a counter?
+
+ESPN has no linked counter, so a live counter does what ESPN's own "Decline & Counter" does. It declines the offer, then sends an ordinary proposal. See [Trades](../espn/trades.md#how-the-worker-counters).
+
+1. The incoming offer must still be pending to us. If it isn't, nothing is sent.
+2. The builder fill is rehearsed first, so every row is known to resolve before anything irreversible happens.
+3. The key is claimed. Then Decline & Counter is clicked on the offer's review page (`/football/tradereview?leagueId=…&transactionId=…`). The write guard lets through only a `TRADE_DECLINE` from our team naming that offer.
+4. Once ESPN accepts the decline, the claim gets `decline_sent_at`. The counter is then filled again and sent like any other offer. Its body carries no `relatedTransactionId`, the same as ESPN's.
+
+A decline ESPN refuses (a 4xx other than 429) frees the key, and nothing was sent. A decline with any other outcome leaves the claim at `submitting` for a person to check. Once the decline has gone out, a failed counter is never retried. The row is closed as a failure that says the offer is already declined, and a re-approval stops at step 1.
 
 ## What can go wrong?
 

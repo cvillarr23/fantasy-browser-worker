@@ -10,6 +10,7 @@ const {
   rankInbox,
   shadowPolicy,
   resolveExit,
+  linkOurCounters,
   resolveOutgoingOffer,
   mergeEntry,
   buildNegotiationPayload,
@@ -361,6 +362,29 @@ describe("shadowPolicy", () => {
   });
 });
 
+describe("linkOurCounters", () => {
+  const counters = new Map([["tx-1", { counterTransactionId: "910", sent: true }]]);
+
+  it("links our recorded counter to the offer it answers, and says the link is ours", () => {
+    const [row] = linkOurCounters([{ id: 910, type: "TRADE_PROPOSAL" }], counters);
+    expect(row).toMatchObject({ relatedTransactionId: "tx-1", counterLinkedBy: "worker_record" });
+  });
+
+  it("leaves other rows, cancels and rows ESPN already links alone", () => {
+    const rows = [
+      { id: "911", type: "TRADE_PROPOSAL" },
+      { id: "910", type: "TRADE_PROPOSAL", executionType: "CANCEL" },
+      { id: "910", type: "TRADE_PROPOSAL", relatedTransactionId: "tx-5" },
+      { id: "910", type: "TRADE_ACCEPT" },
+    ];
+    expect(linkOurCounters(rows, counters)).toEqual(rows);
+  });
+
+  it("passes a missing history through", () => {
+    expect(linkOurCounters(null, counters)).toBeNull();
+  });
+});
+
 describe("resolveExit", () => {
   const base = { now: NOW, history: [], outgoing: [] };
 
@@ -395,6 +419,39 @@ describe("resolveExit", () => {
   it("does not mark it countered for an unlinked pending offer to the same team", () => {
     const outgoing = [trade({ id: "ours", proposingTeamId: "8" })];
     expect(resolveExit(entry(), { ...base, outgoing })).not.toMatchObject({ status: STATUS.COUNTERED });
+  });
+
+  describe("ESPN's Decline & Counter", () => {
+    // ESPN's counter declines the offer, then sends a proposal that names nothing.
+    const declined = [{ id: "dec-1", type: "TRADE_DECLINE", status: "EXECUTED", relatedTransactionId: "tx-1" }];
+
+    it("reads the decline as countered while our recorded counter is pending", () => {
+      const counters = new Map([["tx-1", { counterTransactionId: "ours", sent: true }]]);
+      const outgoing = linkOurCounters([trade({ id: "ours", proposingTeamId: "8" })], counters);
+      expect(resolveExit(entry(), { ...base, history: declined, outgoing, counters })).toMatchObject({
+        status: STATUS.COUNTERED,
+        exit_reason: "declined for our counter",
+      });
+    });
+
+    it("reads the decline as countered for a sent counter that already left the pending list", () => {
+      const counters = new Map([["tx-1", { counterTransactionId: null, sent: true }]]);
+      expect(resolveExit(entry(), { ...base, history: declined, counters })).toMatchObject({
+        status: STATUS.COUNTERED,
+      });
+    });
+
+    it("leaves the offer alone while our counter is still being sent", () => {
+      const counters = new Map([["tx-1", { counterTransactionId: null, sent: false }]]);
+      expect(resolveExit(entry(), { ...base, history: declined, counters })).toBeNull();
+    });
+
+    it("reads a decline with no counter of ours as declined", () => {
+      const counters = new Map([["tx-2", { counterTransactionId: "ours", sent: true }]]);
+      expect(resolveExit(entry(), { ...base, history: declined, counters })).toMatchObject({
+        status: STATUS.DECLINED,
+      });
+    });
   });
 
   it("closes an unexplained disappearance only after repeated misses", () => {
