@@ -4,6 +4,7 @@ const { generateTradeProposal } = require("./trade_proposal");
 const { logger } = require("../telemetry/logger");
 const { addSummary, supersedeApprovals, triggerFromEnv } = require("../db/run_log");
 const { getContext } = require("../telemetry/context");
+const { readTradeDeadline, skipPastTradeDeadline } = require("../lib/trade_deadline");
 
 const NFL_STATE_TIMEOUT_MS = 10_000;
 const MIN_SUPPORTED_SEASON = 2000;
@@ -206,6 +207,7 @@ async function runTradeScan(
     generate = generateTradeProposal,
     // Required lazily: trade_inbox.js reads this module's period helpers.
     refreshInbox = (options) => require("./trade_inbox").refreshTradeInbox(options),
+    readDeadline = readTradeDeadline,
     pool,
   } = {},
 ) {
@@ -217,6 +219,9 @@ async function runTradeScan(
     throw new Error("ESPN_LEAGUE_ID and ESPN_TEAM_ID must be positive ids");
   const key = `trade-scan:${league}:${team}:${scanDate(now)}`;
   if (!stage) return { status: "check_only", ...period, scanKey: key };
+  // Before the claim, the inbox refresh and generation: past the deadline ESPN's builder has no rows.
+  const pastDeadline = await skipPastTradeDeadline({ leagueId: league, season: period.season, now, readDeadline, pool });
+  if (pastDeadline) return { ...pastDeadline, ...period, scanKey: key };
   const scheduled = triggerFromEnv().triggerType === "schedule";
   const ownedPool = pool
     ? null

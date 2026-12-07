@@ -33,6 +33,7 @@ beforeEach(() => {
     retire: jest.fn().mockResolvedValue(0),
     generate: jest.fn().mockResolvedValue({ status: "no_target" }),
     refreshInbox: jest.fn().mockResolvedValue({ status: "refreshed", openOfferTeamIds: [] }),
+    readDeadline: jest.fn().mockResolvedValue(null),
     pool: {},
   };
 });
@@ -101,6 +102,42 @@ test("manual scan proceeds when today's scheduled claim already exists", async (
   expect(deps.claim).not.toHaveBeenCalled();
   expect(deps.release).not.toHaveBeenCalled();
   expect(deps.generate).toHaveBeenCalledTimes(1);
+});
+describe("trade deadline", () => {
+  test("a past deadline skips before the claim, inbox refresh and generation", async () => {
+    deps.readDeadline.mockResolvedValue("2026-10-02T17:00:00+00:00");
+    const result = await runTradeScan({ stage: true }, deps);
+    expect(result).toMatchObject({
+      status: "past_trade_deadline",
+      skipped: "past_trade_deadline",
+      trade_deadline: "2026-10-02T17:00:00+00:00",
+      season: 2026,
+      week: 4,
+    });
+    expect(deps.readDeadline).toHaveBeenCalledWith("123", 2026, { pool: deps.pool });
+    expect(addSummary).toHaveBeenCalledWith({ skipped: "past_trade_deadline", trade_deadline: "2026-10-02T17:00:00+00:00" });
+    expect(deps.claim).not.toHaveBeenCalled();
+    expect(deps.refreshInbox).not.toHaveBeenCalled();
+    expect(deps.generate).not.toHaveBeenCalled();
+  });
+  test.each([
+    ["a future deadline", "2026-12-02T17:00:00+00:00"],
+    ["no deadline", null],
+  ])("%s scans as before", async (_label, deadline) => {
+    deps.readDeadline.mockResolvedValue(deadline);
+    expect((await runTradeScan({ stage: true }, deps)).status).toBe("no_target");
+    expect(deps.claim).toHaveBeenCalledTimes(1);
+    expect(deps.generate).toHaveBeenCalledTimes(1);
+  });
+  test("an unreadable deadline scans as before", async () => {
+    deps.readDeadline.mockRejectedValue(new Error("db down"));
+    expect((await runTradeScan({ stage: true }, deps)).status).toBe("no_target");
+    expect(deps.generate).toHaveBeenCalledTimes(1);
+  });
+  test("--check never reads the deadline", async () => {
+    await runTradeScan({ stage: false }, deps);
+    expect(deps.readDeadline).not.toHaveBeenCalled();
+  });
 });
 test("scheduled scan is refused when today's claim already exists", async () => {
   deps.claim.mockResolvedValue(false);

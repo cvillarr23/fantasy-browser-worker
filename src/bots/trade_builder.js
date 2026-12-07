@@ -29,10 +29,14 @@ const { resolveTradeDryRun } = require("../lib/env");
 const { notify } = require("../lib/notify");
 const { APPROVED_OFFER_STATUSES, fetchOfferByKey } = require("../lib/pending_offers");
 const { addSummary } = require("../db/run_log");
+const { readTradeDeadline, skipPastTradeDeadline } = require("../lib/trade_deadline");
 const { tradeAwaitingApproval } = require("../lib/notifications");
 const { openOfferApproval } = require("../lib/offer_approvals");
 const { logger } = require("../telemetry/logger");
 const { withInstrumentation } = require("../telemetry/instrument");
+
+// The season the other bots assume when CURRENT_YEAR is unset.
+const DEFAULT_SEASON = "2026";
 
 /**
  * ESPN trade-builder automation (#90): fills, and only when explicitly approved submits, the
@@ -1375,11 +1379,21 @@ function submissionPayload(offer, offerKey) {
 /**
  * The trade-submit launcher job's entrypoint: sends the offer a person approved, by key. Reads it
  * from core, refuses anything not approved, and otherwise runs the same submit path as a
- * trade_submissions message.
+ * trade_submissions message. Once the league's trade deadline has passed it sends nothing and
+ * ends the run with a recorded skip.
  */
-async function executeApprovedOffer(rawOfferKey, { fetchOffer = fetchOfferByKey } = {}) {
+async function executeApprovedOffer(
+  rawOfferKey,
+  { fetchOffer = fetchOfferByKey, readDeadline = readTradeDeadline, now = new Date() } = {},
+) {
   const offerKey = requireOfferKey(rawOfferKey);
   addSummary({ offerKey });
+  // Past the deadline ESPN's builder has no rows, so end the run cleanly before any ESPN request.
+  // A missing league id is left for the submit path to reject.
+  const leagueId = process.env.ESPN_LEAGUE_ID;
+  const season = process.env.CURRENT_YEAR || DEFAULT_SEASON;
+  const pastDeadline = leagueId && (await skipPastTradeDeadline({ leagueId, season, now, readDeadline }));
+  if (pastDeadline) return { ...pastDeadline, offerKey };
   const offer = await fetchOffer(offerKey);
   requireApprovedOffer(offer, offerKey);
   return executeTradeSubmission(submissionPayload(offer, offerKey));
