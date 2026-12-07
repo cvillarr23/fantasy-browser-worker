@@ -23,12 +23,21 @@ describe("pastTradeDeadline", () => {
 describe("readTradeDeadline", () => {
   test("reads the league's deadline", async () => {
     const pool = { query: jest.fn().mockResolvedValue({ rows: [{ trade_deadline: DEADLINE }] }) };
-    expect(await readTradeDeadline(123, { pool })).toBe(DEADLINE);
-    expect(pool.query).toHaveBeenCalledWith(expect.stringContaining("playoff_settings->>'trade_deadline'"), ["123"]);
+    expect(await readTradeDeadline(123, 2026, { pool })).toBe(DEADLINE);
+    expect(pool.query).toHaveBeenCalledWith(expect.stringContaining("playoff_settings->>'trade_deadline'"), ["123", 2026]);
+  });
+  test("filters by season, so a stale season's row is no row (unknown)", async () => {
+    const rows = [{ season: 2025, trade_deadline: DEADLINE }];
+    const pool = {
+      // Behaves like the database: the season in the WHERE clause must match the row's.
+      query: jest.fn(async (sql, [, season]) => ({ rows: /season = \$2/.test(sql) ? rows.filter((row) => row.season === season) : rows })),
+    };
+    expect(await readTradeDeadline("123", 2026, { pool })).toBeNull();
+    expect(await readTradeDeadline("123", 2025, { pool })).toBe(DEADLINE);
   });
   test.each([[[]], [[{ trade_deadline: null }]]])("is null without a row or a deadline", async (rows) => {
     const pool = { query: jest.fn().mockResolvedValue({ rows }) };
-    expect(await readTradeDeadline("123", { pool })).toBeNull();
+    expect(await readTradeDeadline("123", 2026, { pool })).toBeNull();
   });
 });
 

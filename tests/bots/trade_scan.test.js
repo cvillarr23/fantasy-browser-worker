@@ -114,7 +114,7 @@ describe("trade deadline", () => {
       season: 2026,
       week: 4,
     });
-    expect(deps.readDeadline).toHaveBeenCalledWith("123", { pool: deps.pool });
+    expect(deps.readDeadline).toHaveBeenCalledWith("123", 2026, { pool: deps.pool });
     expect(addSummary).toHaveBeenCalledWith({ skipped: "past_trade_deadline", trade_deadline: "2026-10-02T17:00:00+00:00" });
     expect(deps.claim).not.toHaveBeenCalled();
     expect(deps.refreshInbox).not.toHaveBeenCalled();

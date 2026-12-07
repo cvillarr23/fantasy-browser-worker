@@ -220,7 +220,7 @@ async function runTradeScan(
   const key = `trade-scan:${league}:${team}:${scanDate(now)}`;
   if (!stage) return { status: "check_only", ...period, scanKey: key };
   // Before the claim, the inbox refresh and generation: past the deadline ESPN's builder has no rows.
-  const pastDeadline = await skipPastTradeDeadline({ leagueId: league, now, readDeadline, pool });
+  const pastDeadline = await skipPastTradeDeadline({ leagueId: league, season: period.season, now, readDeadline, pool });
   if (pastDeadline) return { ...pastDeadline, ...period, scanKey: key };
   const scheduled = triggerFromEnv().triggerType === "schedule";
   const ownedPool = pool

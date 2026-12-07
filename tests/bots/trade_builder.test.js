@@ -2018,7 +2018,7 @@ describe("executeApprovedOffer", () => {
         trade_deadline: "2026-12-02T17:00:00+00:00",
         offerKey: "a".repeat(64),
       });
-      expect(readDeadline).toHaveBeenCalledWith("1234567890", { pool: undefined });
+      expect(readDeadline).toHaveBeenCalledWith("1234567890", "2026", { pool: undefined });
       expect(addSummary).toHaveBeenCalledWith({ skipped: "past_trade_deadline", trade_deadline: "2026-12-02T17:00:00+00:00" });
       expect(fetchOffer).not.toHaveBeenCalled();
       expect(createAuthenticatedSession).not.toHaveBeenCalled();

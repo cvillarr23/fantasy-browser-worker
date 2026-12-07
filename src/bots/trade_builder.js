@@ -35,6 +35,9 @@ const { openOfferApproval } = require("../lib/offer_approvals");
 const { logger } = require("../telemetry/logger");
 const { withInstrumentation } = require("../telemetry/instrument");
 
+// The season the other bots assume when CURRENT_YEAR is unset.
+const DEFAULT_SEASON = "2026";
+
 /**
  * ESPN trade-builder automation (#90): fills, and only when explicitly approved submits, the
  * "Propose Trade" form for {incoming players, outgoing players, target team}. Used for
@@ -1388,7 +1391,8 @@ async function executeApprovedOffer(
   // Past the deadline ESPN's builder has no rows, so end the run cleanly before any ESPN request.
   // A missing league id is left for the submit path to reject.
   const leagueId = process.env.ESPN_LEAGUE_ID;
-  const pastDeadline = leagueId && (await skipPastTradeDeadline({ leagueId, now, readDeadline }));
+  const season = process.env.CURRENT_YEAR || DEFAULT_SEASON;
+  const pastDeadline = leagueId && (await skipPastTradeDeadline({ leagueId, season, now, readDeadline }));
   if (pastDeadline) return { ...pastDeadline, offerKey };
   const offer = await fetchOffer(offerKey);
   requireApprovedOffer(offer, offerKey);
