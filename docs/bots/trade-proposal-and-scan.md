@@ -35,7 +35,7 @@ flowchart TD
 | `node src/bots/trade_scan.js --check` | Safe check. Reads the calendar only. No claim, database write, browser or LLM. |
 | `trade_proposals` queue | The consumer exists, but there is no KEDA trigger and no producer. Don't use it. |
 
-The Sleeper NFL state API supplies `season` and `week`. Preseason, postseason, week 0 and February to August are successful no-ops. Stale or invalid season data fails closed. This is a calendar gate, not an ESPN trade-deadline check, so pause the `trade-scan` job when trading closes, from the Jobs page or with `python -m src.cli jobs pause trade-scan --reason <why>`.
+The Sleeper NFL state API supplies `season` and `week`. Preseason, postseason, week 0 and February to August are successful no-ops. Stale or invalid season data fails closed. Once the league's trade deadline (`league_settings.playoff_settings.trade_deadline`, synced from ESPN) has passed, a staging scan makes no ESPN request, takes no claim and stages nothing. It ends as a successful run whose summary has `skipped: past_trade_deadline` and the `trade_deadline`, so no launcher failure alert fires. With no deadline stored, or one still ahead, the scan runs as usual. `--check` reads the calendar only and skips this check.
 
 ## What does the message contain?
 

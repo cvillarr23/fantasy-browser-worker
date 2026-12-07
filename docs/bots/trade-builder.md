@@ -28,7 +28,7 @@ stateDiagram-v2
 | Source | Route |
 |---|---|
 | A generated proposal or counter | The worker calls `submitTradeOffer` itself and stages with no approval. A scan running under the launcher also opens the offer's [approval run](trade-proposal-and-scan.md#how-does-a-staged-offer-wait-for-approval). |
-| A human approves a staged offer | The `trade-submit` [launcher job](/overview/job-launcher) runs `node src/bots/trade_builder.js --offer-key <offer_key>`. |
+| A human approves a staged offer | The `trade-submit` [launcher job](/overview/job-launcher) runs `node src/bots/trade_builder.js --offer-key <offer_key>`. After the league's trade deadline it sends nothing and ends as a successful run with `skipped: past_trade_deadline` in its summary. |
 | A human approves a staged offer, before core starts `trade-submit` | The core API publishes `trade_submissions` with the approval. The queue form keeps working until core switches over. |
 | A manual run | `node src/bots/trade_builder.js --offer-key <offer_key>`, or `node src/bots/trade_builder.js '<json>'` |
 

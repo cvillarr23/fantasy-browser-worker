@@ -7,6 +7,10 @@ jest.mock("../../src/bots/debug_capture");
 jest.mock("../../src/db/execution_log");
 jest.mock("../../src/db/run_log", () => ({ addSummary: jest.fn() }));
 jest.mock("../../src/lib/offer_approvals", () => ({ openOfferApproval: jest.fn() }));
+jest.mock("../../src/lib/trade_deadline", () => ({
+  ...jest.requireActual("../../src/lib/trade_deadline"),
+  readTradeDeadline: jest.fn(async () => null),
+}));
 const { openOfferApproval } = require("../../src/lib/offer_approvals");
 jest.mock("../../src/telemetry/instrument", () => ({
   withInstrumentation: jest.fn((_botName, _context, handler) => handler()),
@@ -1999,6 +2003,43 @@ function coreOffer(offer, status, overrides = {}) {
 }
 
 describe("executeApprovedOffer", () => {
+  describe("trade deadline", () => {
+    const now = new Date("2026-12-07T12:00:00Z");
+
+    it("skips a past deadline without reading the offer or opening a session", async () => {
+      const fetchOffer = jest.fn();
+      const readDeadline = jest.fn(async () => "2026-12-02T17:00:00+00:00");
+
+      const result = await executeApprovedOffer("a".repeat(64), { fetchOffer, readDeadline, now });
+
+      expect(result).toEqual({
+        status: "past_trade_deadline",
+        skipped: "past_trade_deadline",
+        trade_deadline: "2026-12-02T17:00:00+00:00",
+        offerKey: "a".repeat(64),
+      });
+      expect(readDeadline).toHaveBeenCalledWith("1234567890", { pool: undefined });
+      expect(addSummary).toHaveBeenCalledWith({ skipped: "past_trade_deadline", trade_deadline: "2026-12-02T17:00:00+00:00" });
+      expect(fetchOffer).not.toHaveBeenCalled();
+      expect(createAuthenticatedSession).not.toHaveBeenCalled();
+      expect(createSessionFromStoredState).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      ["a future deadline", async () => "2026-12-31T17:00:00+00:00"],
+      ["no deadline", async () => null],
+    ])("goes on to the offer with %s", async (_label, readDeadline) => {
+      const { page } = makeBuilderPage([...THEIR_ROWS, ...OUR_ROWS]);
+      useSession(page);
+      const offer = offerFixture();
+      const fetchOffer = jest.fn(async () => coreOffer(offer, "approved"));
+
+      await executeApprovedOffer(computeOfferKey(offer), { fetchOffer, readDeadline, now });
+
+      expect(fetchOffer).toHaveBeenCalledTimes(1);
+    });
+  });
+
   it("sends an approved offer through the full submit path", async () => {
     armForLiveSubmit();
     const { page, state } = makeBuilderPage([...THEIR_ROWS, ...OUR_ROWS]);
