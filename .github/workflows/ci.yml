@@ -29,6 +29,8 @@ jobs:
           cache: npm
       - run: npm ci
       - run: npm test
+      - name: Test publish head check
+        run: bash scripts/test-check-publish-head.sh
 
   build-and-publish:
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
