@@ -35,8 +35,8 @@ The worker reads its settings from the process environment. It doesn't load a `.
 | `CURRENT_YEAR` | `2026` in most bots | The season. |
 | `ESPN_S2`, `SWID` | None | ESPN session cookies. See [Session and auth](espn/session-and-auth.md). |
 | `ESPN_SESSION_STATE_FILE` | None | Path to a saved Playwright session state. |
-| `OPENBAO_ESPN_SECRET_PATH` | A default path | Where a local run reads the cookies in `<secret-store>` when `ESPN_S2` and `SWID` are unset. |
-| `OPENBAO_ESPN_SESSION_STATE_PATH` | A default path | Where the saved session is read and written in `<secret-store>`. |
+| `OPENBAO_ESPN_SECRET_PATH` | `secret/fantasy/espn` | Where a local run reads the cookies in `<secret-store>` when `ESPN_S2` and `SWID` are unset. |
+| `OPENBAO_ESPN_SESSION_STATE_PATH` | `secret/fantasy/espn-session-state` | Where the saved session is read and written in `<secret-store>`. |
 | `OPENBAO_K8S_ROLE` | `fantasy-browser-worker` | Kubernetes-auth role the remote login Job uses. |
 | `FORCE_MANUAL_LOGIN` | Unset | Set to `1` to make a recon tool ask for a fresh login. |
 | `LOGIN_WAIT_TIMEOUT_MS`, `LOGIN_POLL_INTERVAL_MS` | 30 min, 5 s | Remote login wait and poll interval. |

@@ -84,7 +84,7 @@ Confidence: **high** for the endpoint, headers and envelope, which share `submit
 | Withdraw (proposer) | `TRADE_PROPOSAL` | The offer | `executionType: "CANCEL"` |
 | Veto, uphold | `TRADE_VETO`, `TRADE_UPHOLD` | The offer | League actions. The worker never sends these. |
 
-`buildTradeResponseBody` builds accept and decline only. `trade_response.js` won't send either until the action is listed in `VERIFIED_TRADE_RESPONSE_ACTIONS` and `PENDING_TRADE_SHAPE_VERIFIED` is `true`. Both are empty or `false` until real captures confirm the shapes.
+`buildTradeResponseBody` builds accept and decline only. `trade_response.js` won't send either until the action is listed in `VERIFIED_TRADE_RESPONSE_ACTIONS` and `PENDING_TRADE_SHAPE_VERIFIED` is `true`. Both are empty or `false`, because no capture has confirmed the shapes.
 
 ## Countering: Decline & Counter
 

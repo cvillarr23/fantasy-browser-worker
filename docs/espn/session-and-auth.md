@@ -117,7 +117,7 @@ VNC has no password by default. Keep the port reachable only through `kubectl po
 |---|---|---|
 | `LOGIN_WAIT_TIMEOUT_MS` | 30 min | How long to wait for a login |
 | `LOGIN_POLL_INTERVAL_MS` | 5 s | Cookie-jar poll interval |
-| `OPENBAO_ESPN_SESSION_STATE_PATH` | `<secret-store>/fantasy/espn-session-state` | Path the state is written to in the secret store |
+| `OPENBAO_ESPN_SESSION_STATE_PATH` | `secret/fantasy/espn-session-state` | Path the state is written to in the secret store |
 | `OPENBAO_K8S_ROLE` | `fantasy-browser-worker` | Secret-store Kubernetes-auth role |
 
 :::warning[Don't automate the login]
