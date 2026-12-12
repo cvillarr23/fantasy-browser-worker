@@ -20,7 +20,6 @@ Use this page to find your way around the source and run the checks CI runs.
 | `tests/` | Jest tests, mirroring `src/`. |
 | `scripts/` | Image, VNC and draft-watching helpers. |
 | `k8s/` | Example Job manifests: the remote login Job and manual test Jobs for the lineup, draft sync, rumor digest and trade bots. They are not synced by any GitOps tool. |
-| `dev/plans/` | Working plans. Not part of the docs. |
 
 ## How do I run the checks?
 
