@@ -7,7 +7,7 @@ Headless Playwright/Node worker that consumes RabbitMQ messages from `fantasy-co
 This is one of three repos that make up the platform:
 - **`fantasy-core-pipeline`**: the brain. A FastAPI gateway + Python ingestion/optimization scripts that decide *what* to do (e.g. "add this player, drop that one") and publish that decision as a message on RabbitMQ (`lineup_updates`, `waiver_actions` queues).
 - **`fantasy-browser-worker`** (this repo): the hands. Consumes those messages and drives Playwright against the real ESPN UI to actually execute the action. The queue names and JSON payload field names this repo reads (`payload.player_id`, etc.) are a contract owned by `fantasy-core-pipeline` — if a field this code expects doesn't line up with what that repo publishes, that's a cross-repo bug, not something fixable here alone.
-- **`fantasy-infra`**: the plumbing. Helm chart that deploys this worker as a KEDA-scaled job and provision the shared RabbitMQ instance it connects to.
+- **`fantasy-infra`**: the plumbing. Helm chart that deploys this worker as a KEDA-scaled job and provisions the shared RabbitMQ instance it connects to.
 
 ## Stack conventions
 
