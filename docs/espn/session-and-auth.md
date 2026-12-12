@@ -36,17 +36,17 @@ flowchart LR
 | REST API and draft WebSocket | `espn_s2` and `SWID` cookies | Lineup, waiver sniper, draft clicker's socket path, trade reads and writes |
 | Rendered pages | A real interactive login (Disney/MyDisney identity SDK, a JWT from `espn.connections.edge.bamgrid.com`) | Draft room DOM fallback, practice-draft lobby, DOM observer, trade builder |
 
-Confirmed live on 08-17: a Playwright page with valid cookies showed ESPN's "Log in Required" overlay, while REST and the socket kept working with the same cookies. The overlay is client-side React, so it never appears in HTTP logs.
+A Playwright page with valid cookies showed ESPN's "Log in Required" overlay, while REST and the socket kept working with the same cookies. The overlay is client-side React, so it never appears in HTTP logs.
 
 ## Where credentials come from
 
-| Credential | Production | Local fallback |
+| Credential | Primary source | Fallback |
 |---|---|---|
-| `espn_s2`, `SWID` | `ESPN_S2` and `SWID` env vars from an ExternalSecret | `bao kv get` on `OPENBAO_ESPN_SECRET_PATH` (default `secret/fantasy/espn`, fields `espn_s2` and `swid`) |
-| Saved full session | A file at `ESPN_SESSION_STATE_FILE` | `bao kv get` on `OPENBAO_ESPN_SESSION_STATE_PATH` (default `secret/fantasy/espn-session-state`, field `state`) |
-| Recon login | — | `.espn-storage-state.json` in the repo root, gitignored |
+| `espn_s2`, `SWID` | `ESPN_S2` and `SWID` environment variables, normally filled from `<secret-store>/fantasy/espn` | The secret store, read through its CLI at the path in `OPENBAO_ESPN_SECRET_PATH` (fields `espn_s2` and `swid`) |
+| Saved full session | A file at `ESPN_SESSION_STATE_FILE` | The secret store, at the path in `OPENBAO_ESPN_SESSION_STATE_PATH` (field `state`) |
+| Recon login | `.espn-storage-state.json` in the repo root, gitignored | None |
 
-The local fallbacks shell out to an already-authenticated `bao` CLI. They never log in to OpenBao themselves. Only the remote login Job writes to OpenBao.
+The secret-store fallbacks shell out to an already-authenticated `bao` CLI and never log in themselves. Only the remote login Job writes to the store. Use the fallbacks for local runs; a deployed worker gets its cookies as environment variables.
 
 ## Opening a session
 
@@ -62,7 +62,7 @@ flowchart TD
     exp -->|no| probe{"mTeam read\n401/403?"}
     probe -->|yes| cookie
     probe -->|"no (or network error)"| use["use saved session"]
-    cookie --> creds{"cookies in env\nor OpenBao?"}
+    cookie --> creds{"cookies in env\nor secret store?"}
     creds -->|yes| inject["inject espn_s2 + SWID"]
     creds -->|no| fail["throw: cookies missing"]
 ```
@@ -84,32 +84,32 @@ sequenceDiagram
     participant V as noVNC :6080
     participant J as remote-login Job
     participant E as ESPN
-    participant B as OpenBao
+    participant B as <secret-store>
     J->>J: start-vnc.sh: Xvfb + x11vnc + websockify
     J->>E: headed Chromium opens espn.com/login
     H->>V: connect, drive the login by hand
     V->>E: real X11 input
     J->>J: poll cookie jar for espn_s2 + SWID
     J->>E: open roster page, wait for roster table
-    J->>B: bao login (Kubernetes auth), kv put state=…
+    J->>B: log in (Kubernetes auth), write state
     J->>E: open mock draft lobby, stay open
 ```
 
 :::info[Prerequisites]
-- `kubectl` access to the cluster.
-- An OpenBao Kubernetes-auth role that lets the Job's ServiceAccount write the session-state path. Without it, the login works but the state isn't saved and the Job exits non-zero.
-- `ESPN_LEAGUE_ID` and `ESPN_TEAM_ID` set in `k8s/remote-login-job.yaml`.
+- `kubectl` access to `<cluster>`.
+- A secret-store Kubernetes-auth role that lets the Job's ServiceAccount write the session-state path. Without it, the login works but the state isn't saved and the Job exits non-zero.
+- `ESPN_LEAGUE_ID` and `ESPN_TEAM_ID` set in `k8s/remote-login-job.yaml`, and the store's address in `BAO_ADDR`.
 :::
 
 1. Start the Job:
    ```bash
-   kubectl delete job remote-login --ignore-not-found -n default
+   kubectl delete job remote-login --ignore-not-found -n <namespace>
    kubectl apply -f k8s/remote-login-job.yaml
-   kubectl logs -f job/remote-login -n default
+   kubectl logs -f job/remote-login -n <namespace>
    ```
-2. Forward the noVNC port: `kubectl port-forward job/remote-login 6080:6080 -n default`.
+2. Forward the noVNC port: `kubectl port-forward job/remote-login 6080:6080 -n <namespace>`.
 3. Open `http://localhost:6080/vnc.html`, click Connect and log in to ESPN by hand.
-4. **Verify:** the log says `Saved full session state to OpenBao`. The browser then moves to the mock draft lobby and stays usable until `activeDeadlineSeconds` (2 h) ends or you delete the Job.
+4. **Verify:** the log says `Saved full session state to <secret-store>`. The browser then moves to the mock draft lobby and stays usable until `activeDeadlineSeconds` (2 h) ends or you delete the Job.
 
 VNC has no password by default. Keep the port reachable only through `kubectl port-forward` or a private network, or set `VNC_PASSWORD`.
 
@@ -117,11 +117,11 @@ VNC has no password by default. Keep the port reachable only through `kubectl po
 |---|---|---|
 | `LOGIN_WAIT_TIMEOUT_MS` | 30 min | How long to wait for a login |
 | `LOGIN_POLL_INTERVAL_MS` | 5 s | Cookie-jar poll interval |
-| `OPENBAO_ESPN_SESSION_STATE_PATH` | `secret/fantasy/espn-session-state` | Where the state is written |
-| `OPENBAO_K8S_ROLE` | `fantasy-browser-worker` | OpenBao Kubernetes-auth role |
+| `OPENBAO_ESPN_SESSION_STATE_PATH` | `secret/fantasy/espn-session-state` | Path the state is written to in the secret store |
+| `OPENBAO_K8S_ROLE` | `fantasy-browser-worker` | Secret-store Kubernetes-auth role |
 
 :::warning[Don't automate the login]
-An earlier attempt filled the Disney OneID form correctly, and submit silently did nothing: invisible reCAPTCHA Enterprise held the callback. That result is final. Repeated automated attempts risk the account being flagged.
+Filling the Disney OneID form correctly still fails: submit silently does nothing because invisible reCAPTCHA Enterprise holds the callback. Repeated automated attempts risk the account being flagged.
 
 The remote login uses real VNC on purpose. x11vnc injects input at the X server, which looks like a real mouse and keyboard to Chromium. CDP-dispatched input (`page.mouse`, `page.keyboard`) is still programmatic and falls in the category reCAPTCHA already blocked. Don't replace VNC with a CDP relay.
 :::
@@ -178,13 +178,13 @@ The [Session health check](../bots/session-health.md) page covers the job's sche
 | Redirect to `/login`, or no roster table | `SessionExpiredError` | Same |
 | HTTP 404 for the league | `PermanentError` | Not an auth problem. The league or room is gone. |
 | Saved session expired or rejected | `null` from `createSessionFromStoredState` | Falls back to cookie injection. Rendered pages then show "Log in Required". |
-| No cookies in env or OpenBao | Plain `Error` before launch | Fix the secret. |
+| No cookies in env or the secret store | Plain `Error` before launch | Fix the secret. |
 
 To fix an expired session:
 
-1. **Cookies:** copy `espn_s2` and `SWID` from a logged-in browser and run `bao kv put secret/fantasy/espn espn_s2=<espn_s2> swid=<SWID>`. The ExternalSecret syncs it to the cluster. Never commit the values.
+1. **Cookies:** copy `espn_s2` and `SWID` from a logged-in browser and store them in `<secret-store>/fantasy/espn` as fields `espn_s2` and `swid`, and let your deployment sync them into `ESPN_S2` and `SWID`. Never commit the values.
 2. **Saved session** (needed for rendered pages): run the [remote login Job](#refreshing-the-login-remotely).
-3. **Verify:** start an `espn-session-healthcheck` run from the Jobs page or with `python -m src.cli jobs run espn-session-healthcheck`, or wait for the next Monday run, and check the run ends `success`.
+3. **Verify:** start an `espn-session-healthcheck` run from the Jobs page or with `python -m src.cli jobs run espn-session-healthcheck`, or wait for the next weekly run, and check the run ends `success`.
 
 The cookie pair and the saved session are refreshed separately. Refresh both before a draft.
 

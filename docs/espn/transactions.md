@@ -43,7 +43,7 @@ Every write uses the same top-level fields.
 
 ## Lineup moves (`ROSTER` / `LINEUP`)
 
-Confirmed live on 09-12: a FLEX and bench swap, sent by `submitLineup` and then reverted. The body matches ESPN's own client exactly.
+Confirmed live: a FLEX and bench swap, sent by `submitLineup` and then reverted. The body matches ESPN's own client exactly.
 
 ```json
 {
@@ -63,7 +63,7 @@ A batch of moves is one transaction with several `LINEUP` items.
 
 ### Slot IDs
 
-Confirmed live on 08-11 from `mSettings` and the slot labels on the team page. The map lives in `src/selectors/lineup_slots.json`.
+Confirmed live from `mSettings` and the slot labels on the team page. The map lives in `src/selectors/lineup_slots.json`.
 
 | Slot | `lineupSlotId` | Notes |
 |---|---|---|
@@ -81,7 +81,7 @@ The slot **counts** in that file are a fallback. `readRoster` reads the league's
 
 ## IR moves
 
-An IR move is an ordinary `LINEUP` item into or out of slot 21. Confirmed live on 10-06:
+An IR move is an ordinary `LINEUP` item into or out of slot 21. Confirmed live:
 
 | Move | Result |
 |---|---|
@@ -101,8 +101,8 @@ The worker models these as `{kind: "ir"}` and `{kind: "activate_ir"}` swaps. Eac
 
 </details>
 
-:::note[Open question: a healthy player stuck on IR]
-ESPN's frontend disables trade proposals when `ineligibleIrPlayer` is true. Whether a lineup move or add is also rejected, and with which code, is unconfirmed. Capture it only when the state happens naturally and a live write is approved.
+:::note[Unconfirmed: a healthy player stuck on IR]
+ESPN's frontend disables trade proposals when `ineligibleIrPlayer` is true. Whether a lineup move or add is also rejected, and with which code, is unconfirmed. Capturing it needs the state to occur naturally and an approved live write.
 :::
 
 ## Adds and drops (`FREEAGENT`)
@@ -126,7 +126,7 @@ ESPN's frontend disables trade proposals when `ineligibleIrPlayer` is true. Whet
 
 | Item | Team field | Confidence |
 |---|---|---|
-| `ADD` | `toTeamId`: your team. **Required.** | Confirmed live, 10-07: an ADD without it got HTTP 409 `TRAN_ITEM_TO_TEAM_ID_MISSING`. |
+| `ADD` | `toTeamId`: your team. **Required.** | Confirmed live: an ADD without it got HTTP 409 `TRAN_ITEM_TO_TEAM_ID_MISSING`. |
 | `DROP` | `fromTeamId`: your team | From the bundle (the roster-fix drop shape). |
 
 :::warning[Still unverified]

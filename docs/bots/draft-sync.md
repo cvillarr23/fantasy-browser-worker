@@ -31,7 +31,7 @@ The core API creates a Kubernetes Job for each draft, live or practice. The Job 
 | `DRAFT_COMMAND_POLL_INTERVAL_MS` | How often it polls for delegated picks. Default 1 000. |
 | `DRAFT_COMMAND_CONFIRM_TIMEOUT_MS` | How long it waits for ESPN to confirm a delegated pick. Default 5 000. |
 
-## Why three ingest tiers?
+## What are the three ingest tiers?
 
 The draft room allows one session per league, team and member. A second connection evicts the first, and the protocol has no replay.
 

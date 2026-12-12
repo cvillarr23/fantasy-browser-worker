@@ -1,6 +1,6 @@
 # Manual test Job for trade_bot.js's negotiateTradeProposal — NOT part of fantasy-infra's
-# GitOps-synced tree, so it never auto-deploys via Argo CD. See README.md's "Trade negotiation
-# test job" section for the advisory-only behavior and the known execution_log no-op.
+# GitOps-synced tree, so it never auto-deploys via Argo CD. See docs/bots/trade-evaluation-and-negotiation.md for the
+# advisory-only behavior.
 #
 # Usage:
 #   git push origin main                                   # triggers the build+publish workflow
