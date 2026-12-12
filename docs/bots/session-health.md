@@ -1,6 +1,6 @@
 ---
 title: Session health check
-description: What to do when the ESPN session health check fails: what the failure means, how to check the cookies and how to refresh them.
+description: What to do when the ESPN session health check fails, and how to check and refresh the cookies.
 sidebar_position: 14
 ---
 
