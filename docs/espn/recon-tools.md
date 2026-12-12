@@ -33,7 +33,7 @@ There is only one real league, so every capture runs against it.
 :::info[Prerequisites]
 - Node 20 and Playwright Chromium installed (`npm ci`).
 - `ESPN_LEAGUE_ID` set. `ESPN_TEAM_ID` defaults to `8` and `CURRENT_YEAR` to `2026`, so set both for your team.
-- Cookies in `ESPN_S2` and `SWID`, or an authenticated `bao` CLI. Without either, the tool opens a browser for you to log in.
+- Cookies in `ESPN_S2` and `SWID`, or an authenticated `bao` CLI for `<secret-store>`. Without either, the tool opens a browser for you to log in.
 - Approval for any write you plan to make.
 :::
 
@@ -94,7 +94,7 @@ The tools reuse `auth.js` and share one saved login.
 |---|---|---|
 | 1 | Saved session in `.espn-storage-state.json` | `draft_recon.js` and `trade_recon.js`, when the file exists. The only local path that renders a working page. |
 | 2 | Manual login in a visible browser, then save the session | `FORCE_MANUAL_LOGIN=1`, or no cookies anywhere |
-| 3 | Cookie injection from env or OpenBao | Enough for REST and the WebSocket, but rendered pages show "Log in Required" |
+| 3 | Cookie injection from the `ESPN_S2` and `SWID` environment variables | Enough for REST and the WebSocket, but rendered pages show "Log in Required" |
 
 `lineup_recon.js` and `waiver_recon.js` use cookies when they exist and fall back to a manual login. If the saved session has gone stale, delete the file and rerun. See [Session and auth](session-and-auth.md).
 
@@ -107,15 +107,15 @@ Any bot can call `captureDebugSnapshot(page, label)` to overwrite `debug-<label>
 | `DEBUG_CAPTURE` | `0`, `false` or `no` turns off debug snapshots and `espn-write-log.jsonl`. |
 | `DEBUG_OUTPUT_DIR` | Writes captures somewhere other than `recon-output/`. |
 
-## Pending captures
+## Limitations
 
-| Capture | Blocked on |
-|---|---|
-| Successful free-agent add and in-window waiver claim | Approval and a free agent worth adding. Use `waiver_recon.js --watch-save`. |
-| Full-roster add-only rejection | The roster must be full (16 non-IR players) and the target a confirmed free agent. A pre-check on 10-10 found one IR slot filled, so an add would just succeed. One on 10-13 found the roster full again, but the target back on waivers until 10-14 07:00 UTC. Nothing was sent either time. |
-| Healthy player blocking IR | The state must occur naturally. |
-| Trade accept, decline and Decline & Counter | A real incoming offer. See [Trades](trades.md#whats-still-to-capture). |
-| Draft board with picks on it | A real draft. Read the `draft_dom_observer` miss logs. |
+These request shapes have no capture, so the code treats them as unverified and fails closed.
+
+- **Free-agent add and in-window waiver claim.** A successful add hasn't been captured. Capture one with `waiver_recon.js --watch-save` and a free agent worth adding.
+- **Add-only rejection on a full roster.** It needs a full roster (16 non-IR players) and a confirmed free agent, so the error code is unknown.
+- **A healthy player blocking IR.** ESPN's error for it hasn't been seen; it needs the state to occur naturally.
+- **Trade accept, decline and Decline & Counter.** They need a real incoming offer. See [Trades](trades.md#limitations).
+- **Draft board with picks on it.** It needs a real draft. Read the `draft_dom_observer` miss logs.
 
 ## Related
 

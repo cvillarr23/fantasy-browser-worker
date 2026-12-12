@@ -44,6 +44,15 @@ Offers with a numeric `final_score` come first, highest first. Every other offer
 
 When core is down, the last score for the same offer is kept, marked stale and retried on the next refresh. Incomplete horizons, unmapped players, draft-pick or FAAB items and roster-limit overages are flagged but not re-ranked.
 
+## What score evidence is stored?
+
+Each entry's `counter_offer.evaluation` is nullable, advisory evidence. It holds the version `incoming-trade-evaluation-v1`, `evaluated_at`, `scored_fingerprint`, the exact score `request` and the complete `score` response. It keeps lineup gains, schedule adjustments, horizon coverage and the reasons weeks went unscored. Any `trade-score-vN` response is accepted, and the request omits `horizon` so the scorer's default applies.
+
+- **Size.** Evidence adds at most 65,536 bytes of serialized JSON per entry. Oversized, unknown-version or invalid evidence is stored as `null`.
+- **Freshness.** The evaluation time equals the score's `scored_at`, and its fingerprint must match the current offer. A changed fingerprint clears evidence at once, including when the refresh defers scoring.
+- **Failures.** A transient scoring failure keeps evidence only alongside a retained numeric score for the same offer, marked stale. Ownership conflicts, rejected requests and locally unscorable offers clear it.
+- **Triage and settlement** keep evidence, and retired entries keep it for history.
+
 ## How does an offer's status change?
 
 Each refresh keeps triage and decisions, and rescores only new or changed offers, a new week, or a failed score.

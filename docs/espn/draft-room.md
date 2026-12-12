@@ -29,7 +29,7 @@ sequenceDiagram
 
 ## Joining the room
 
-Confirmed live on 08-16 and 08-17.
+Confirmed live.
 
 ```text
 wss://fantasydraft.espn.com/game-1/league-{leagueId}/JOIN
@@ -60,7 +60,7 @@ All frames are plain text, not JSON.
 |---|---|---|
 | `INIT <base64>` | server → client | Full draft state, once per connection. 10–20 KB or more. |
 | `TOKEN 1:{leagueId}:{teamId}:{memberId}:-301672673` | server → client | Echoes the JOIN token. |
-| `STATE <n>` | server → client | `1` at connection start while the draft runs. `2` exactly once, right after the final `SELECTED`. Confirmed 08-25. |
+| `STATE <n>` | server → client | `1` at connection start while the draft runs. `2` exactly once, right after the final `SELECTED`. Confirmed. |
 | `CLOCK <slot> <msRemaining> <teamId>` | server → client | Countdown update. |
 | `SELECTING <teamId> <clockMs>` | server → client | A team just went on the clock. The reliable "whose turn" signal. |
 | `SELECT <playerId>` | client → server | **Submits a pick.** |
@@ -85,7 +85,7 @@ An HTTP `GET …/game-1/league-{id}/SELECT?1={playerId}&token=…` was seen once
 
 ## The room is single-session
 
-Confirmed live on 08-17: a new JOIN for the same league, team and member **evicts** the existing connection. The evicted side sees its socket close with no distinguishing code.
+Confirmed live: a new JOIN for the same league, team and member **evicts** the existing connection. The evicted side sees its socket close with no distinguishing code.
 
 | Side effect | Handling |
 |---|---|
@@ -95,7 +95,7 @@ Confirmed live on 08-17: a new JOIN for the same league, team and member **evict
 
 ## Draft-room DOM
 
-Confirmed live on 08-16 and 08-17. Unlike the roster page, which has no per-player identifier at all, the draft room puts one on its buttons.
+Confirmed live. Unlike the roster page, which has no per-player identifier at all, the draft room puts one on its buttons.
 
 | Element | Selector |
 |---|---|
@@ -128,7 +128,7 @@ The [Draft sync](../bots/draft-sync.md) page lists the Redis keys.
 
 ## Detecting draft completion
 
-A finished draft looks like a dead connection at the transport layer: REST goes empty and the board disappears. Confirmed live on 08-25, the socket does **not** close when the draft ends. It stays open with only keepalives.
+A finished draft looks like a dead connection at the transport layer: REST goes empty and the board disappears. Confirmed live, the socket does **not** close when the draft ends. It stays open with only keepalives.
 
 ```mermaid
 flowchart TD
@@ -161,7 +161,7 @@ The heartbeat on `draft:{leagueId}:health` carries `terminal`, `terminal_reason`
 | A queued player (`DRAFT_LIST`) looks like a pick. | Only `SELECT` and `SELECTED` are picks. |
 
 <details>
-<summary>How the headless auto-join block was traced (08-21)</summary>
+<summary>How the headless auto-join block was traced</summary>
 
 1. The lobby always embeds an invisible reCAPTCHA Enterprise iframe next to the Disney identity iframe.
 2. Without a permission grant, clicking "Practice Draft" makes that iframe call `document.requestStorageAccess()`. Headless Chromium denies it, and the page's React app crashes.

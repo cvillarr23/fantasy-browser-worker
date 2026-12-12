@@ -7,7 +7,7 @@ sidebar_position: 2
 One container image runs every bot. Queue messages start `src/index.js` through a KEDA `ScaledJob`. Scheduled and on-demand bots run as Kubernetes Jobs that the core [job launcher](/overview/job-launcher) creates. Each calls a bot file directly.
 
 :::tip[The short version]
-- One message per Job pod, three pods at most, and the pod exits after 120 s idle.
+- One message per Job pod, three pods at most, and the pod exits after `IDLE_EXIT_SECONDS` with no message.
 - A message is acknowledged only after the bot finishes. A `PermanentError` discards it; any other error requeues it after a delay.
 - Live ESPN writes are gated by `DRY_RUN` and, for trades, by extra switches and a human approval.
 :::
@@ -41,12 +41,12 @@ The launcher passes `RUN_ID`, `RUN_TRIGGER` and `RUN_PARENT_ID` to each launcher
 
 ## How is the worker scaled?
 
-| Setting | Value | Why |
+| Setting | Value | Effect |
 |---|---|---|
 | Trigger | One RabbitMQ `QueueLength` trigger per queue, `value: 1` | One Job per waiting message. |
 | `pollingInterval` | 10 s | How often KEDA checks the queues. |
 | `maxReplicaCount` | 3 | Caps concurrent Chromium instances. The backlog waits in RabbitMQ. |
-| `IDLE_EXIT_SECONDS` | 120 | The worker exits with code 0 so the Job completes. Unset or `0` runs forever. |
+| `IDLE_EXIT_SECONDS` | Set by your deployment | The worker exits with code 0 so the Job completes. Unset or `0` runs forever. |
 | Memory limit | 1200 Mi | A hard ceiling for Chromium. |
 | Draft-day overlay | `minReplicaCount: 1`, no idle exit | Keeps a warm, logged-in browser. |
 

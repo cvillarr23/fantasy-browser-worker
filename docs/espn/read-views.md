@@ -17,13 +17,13 @@ GET https://lm-api-reads.fantasy.espn.com/apis/v3/games/ffl/seasons/{seasonId}/s
 | View | Returns | Used by | Confidence |
 |---|---|---|---|
 | `mRoster` | `teams[].roster.entries[]`: `playerId`, `lineupSlotId`, `playerPoolEntry.player.{fullName, defaultPositionId, injuryStatus}`, `playerPoolEntry.lineupLocked` (per-player kickoff lock; field name unconfirmed until a live capture) | `readRoster`, `readRosters` | Confirmed live |
-| `mSettings` | `settings.rosterSettings.lineupSlotCounts` (the league's slot shape) and `scoringPeriodId` | `readRoster`, `fetchDraftTotals` | Confirmed live, 08-11 |
+| `mSettings` | `settings.rosterSettings.lineupSlotCounts` (the league's slot shape) and `scoringPeriodId` | `readRoster`, `fetchDraftTotals` | Confirmed live |
 | `mTeam` | `teams[]` with `lineupLocked`, `rosterLocked` and `transactionCounter` | `readRoster`, session checks | Confirmed live |
-| `mPendingTransactions` | `pendingTransactions[]`. **The key is missing when nothing is pending.** | `readPendingTrades` | Empty state confirmed live, 10-03. Populated shape unverified. |
-| `mTransactions2` | Executed history: `transactions[]` with `type`, `status`, `relatedTransactionId`, `items[]` | `readTradeHistory` | Confirmed live, 10-03 |
+| `mPendingTransactions` | `pendingTransactions[]`. **The key is missing when nothing is pending.** | `readPendingTrades` | Empty state confirmed live. Populated shape unverified. |
+| `mTransactions2` | Executed history: `transactions[]` with `type`, `status`, `relatedTransactionId`, `items[]` | `readTradeHistory` | Confirmed live |
 | `draftInit` | Full player catalog with `defaultPositionId`, `proTeamId`, `draftRanksByRankType.STANDARD.rank`, `ownership.percentOwned` | `fetchDraftPlayerPool` | Confirmed live, works in practice drafts |
 | `mDraftDetail` | `draftDetail.picks[]` with `overallPickNumber` | `readDraftPicks`, `draft_sync.js` | **Unreliable for practice drafts** (see below) |
-| `kona_league_communication` | League activity feed and chat as `topics[]` | `readLeagueChat` | Confirmed live, 10-03 |
+| `kona_league_communication` | League activity feed and chat as `topics[]` | `readLeagueChat` | Confirmed live |
 
 :::warning[A missing key means empty]
 ESPN omits an empty array rather than returning `[]`. Treat a missing `pendingTransactions` (or `transactions`) key as no rows. `readPendingTrades` reads both key names because the populated shape hasn't been seen yet.
@@ -65,10 +65,10 @@ The REST feed avoids all of this, so `trade_bot.js` no longer navigates the club
 
 ## `mDraftDetail` is unreliable for practice drafts
 
-Confirmed live on 08-16 and 08-17: during a practice draft, `mDraftDetail` returned **zero picks** while the WebSocket confirmed every pick. After the draft, it returned an empty `draftDetail`. The [`cwendt94/espn-api` maintainer](https://github.com/cwendt94/espn-api/issues/558) reports the same thing: live drafts use a separate backend.
+During a practice draft, `mDraftDetail` returns **zero picks** while the WebSocket confirms every pick. After the draft, it returns an empty `draftDetail`. The [`cwendt94/espn-api` maintainer](https://github.com/cwendt94/espn-api/issues/558) reports the same thing: live drafts use a separate backend.
 
 :::warning[Unverified for real league drafts]
-Whether `mDraftDetail` works for a real, persisted league draft is still unverified.
+The worker has no evidence that `mDraftDetail` works for a real, persisted league draft, so it relies on the WebSocket for picks.
 :::
 
 - `draftInit` and `mSettings` + `mTeam` kept working in the same rooms, because they read season data, not draft-instance state.

@@ -4,7 +4,7 @@ description: How ESPN proposes, accepts, declines, withdraws and counters trades
 sidebar_position: 4
 ---
 
-Trades use the same `transactions/` endpoint and envelope as [lineup moves](transactions.md), with `TRADE_*` types. Most of this page comes **from the bundle**: no trade has been proposed, accepted or declined on the wire yet, so `espn_api.js` keeps those writes behind flags until a capture confirms them.
+Trades use the same `transactions/` endpoint and envelope as [lineup moves](transactions.md), with `TRADE_*` types. Most of this page comes **from the bundle**: no trade proposal, accept or decline has been captured on the wire, so `espn_api.js` keeps those writes behind flags.
 
 :::tip[The short version]
 - A proposal is a `TRADE_PROPOSAL` with one `TRADE` item per player.
@@ -30,10 +30,10 @@ stateDiagram-v2
 
 | Source | What it showed |
 |---|---|
-| Bundle build `35f16ade75be-1.504`, read 10-03 | `sendTrade` → `TransactionService.proposeTrade` → `saveTransaction`. The live page load ran under a write guard that blocked 0 and allowed 0 ESPN writes. |
-| Bundle build `d77c8eabc3df-1.513`, read 10-09 | The trade review page, Decline & Counter, `acceptTrade`, `declineTrade`, `cancelTrade`. Fetched with plain unauthenticated GETs; no session ran. |
-| Bundle build `d7e761657d6d-1.528`, read 11-29 | Rechecked the counter flow. No proposal path sets `relatedTransactionId`, and the review page's hand-off to the builder (below) carries no offer id. Plain unauthenticated GETs; no session ran. |
-| Live reads, 10-03 | `mPendingTransactions` empty state and `mTransactions2` history. |
+| Bundle build `35f16ade75be-1.504` | `sendTrade` → `TransactionService.proposeTrade` → `saveTransaction`. The live page load ran under a write guard that blocked 0 and allowed 0 ESPN writes. |
+| Bundle build `d77c8eabc3df-1.513` | The trade review page, Decline & Counter, `acceptTrade`, `declineTrade`, `cancelTrade`. Fetched with plain unauthenticated GETs; no session ran. |
+| Bundle build `d7e761657d6d-1.528` | Rechecked the counter flow. No proposal path sets `relatedTransactionId`, and the review page's hand-off to the builder (below) carries no offer id. Plain unauthenticated GETs; no session ran. |
+| Live reads | `mPendingTransactions` empty state and `mTransactions2` history. |
 
 The minified function names change with every ESPN build.
 
@@ -84,7 +84,7 @@ Confidence: **high** for the endpoint, headers and envelope, which share `submit
 | Withdraw (proposer) | `TRADE_PROPOSAL` | The offer | `executionType: "CANCEL"` |
 | Veto, uphold | `TRADE_VETO`, `TRADE_UPHOLD` | The offer | League actions. The worker never sends these. |
 
-`buildTradeResponseBody` builds accept and decline only. `trade_response.js` won't send either until the action is listed in `VERIFIED_TRADE_RESPONSE_ACTIONS` and `PENDING_TRADE_SHAPE_VERIFIED` is `true`. Both are empty or `false` today.
+`buildTradeResponseBody` builds accept and decline only. `trade_response.js` won't send either until the action is listed in `VERIFIED_TRADE_RESPONSE_ACTIONS` and `PENDING_TRADE_SHAPE_VERIFIED` is `true`. Both are empty or `false` until real captures confirm the shapes.
 
 ## Countering: Decline & Counter
 
@@ -121,9 +121,7 @@ sequenceDiagram
 
 A failure after the decline is never retried. The claim either stays `submitting` or is closed with a note that the offer is already declined. A counter claim still unconfirmed after 30 minutes counts as stuck. The refresh reads the original as **declined** (the decline did happen) and logs the `execution_log` row for a person to reconcile.
 
-Known limits, until the capture settles them:
-- A counter is confirmed from the pending list by its players, note and time, because ESPN gives it no link. If an unrelated proposal with the same players and note were sent after the claim, it could confirm a stuck counter by mistake.
-- The bundle shows no confirmation or comment dialog after Decline & Counter, but the live page hasn't been seen. If one appears, no decline is sent. The run times out waiting for one and holds the claim as an unknown outcome for a person to check. `COUNTER_LINKAGE_VERIFIED` stays `false`, and the flow is never sent live, until a real Decline & Counter has been captured.
+Limits of the counter flow are listed under [Limitations](#limitations).
 
 ## How the client judges the response
 
@@ -154,22 +152,22 @@ How the inbox reads an offer that disappeared from the pending list:
 | Any other `TRADE_PROPOSAL` naming the offer | Countered |
 | `status: "CANCELED"` on the offer itself | Withdrawn |
 
-None of these rows has been seen live yet. The inbox records unexpected values in `parse_issues` instead of guessing: a status other than `PENDING`, a missing `expirationDate`, more than two teams, or an unknown item type.
+The inbox records unexpected values in `parse_issues` instead of guessing: a status other than `PENDING`, a missing `expirationDate`, more than two teams, or an unknown item type.
 
-## Clubhouse findings
+## Clubhouse
 
-A read-only probe on 10-03, under the write guard, found:
-- The clubhouse loads `mPendingTransactions` as part of a larger view set, and makes no other trade call.
-- The clubhouse page has no inline pending-trade section. Whether a real pending trade adds a card, banner or modal is unobserved.
+The clubhouse loads `mPendingTransactions` as part of a larger view set and makes no other trade call. Its page has no inline pending-trade section.
 
-## What's still to capture
+## Limitations
 
-Read-only first. With a real incoming offer, the manager clicks the buttons themselves in a headed session while traffic is recorded. The bot never clicks. Each run needs explicit approval.
+The worker sends no trade response or counter live, because the request shapes below have no capture. Every one fails closed.
 
-1. Leave `trade_inbox.js --refresh` running. The first real offer is appended to `espn-pending-transactions.jsonl`. Turn it into a fixture with SWIDs redacted and set `PENDING_TRADE_SHAPE_VERIFIED` in the same change.
-2. Read `mTransactions2` for earlier weeks with the TRADE_* filter to see real trade rows and how they link.
-3. Record an Accept or Decline to confirm the response body, then list the action in `VERIFIED_TRADE_RESPONSE_ACTIONS`.
-4. Record a Decline & Counter on a real offer the manager wants to counter. Confirm the decline body, that ESPN doesn't link the new proposal, the decline row in `mTransactions2`, and the counter's pending row. Add them as fixtures and set `COUNTER_LINKAGE_VERIFIED`, and verify `trade_decline_and_counter_button`, in the same change.
+- **Accept and decline.** `trade_response.js` sends nothing until the action is in `VERIFIED_TRADE_RESPONSE_ACTIONS` and `PENDING_TRADE_SHAPE_VERIFIED` is `true`. With a lock closed it records a `response_blocked` row holding the body it would have sent.
+- **Pending offer rows.** The shapes of pending offers and of the history rows in [Reading offers back](#reading-offers-back) are read from the client bundle. The inbox records unexpected values in `parse_issues`.
+- **Decline & Counter.** `COUNTER_LINKAGE_VERIFIED` stays `false`, so a linked counter is never sent live. The bundle shows no confirmation or comment dialog after Decline & Counter. If the live page shows one, no decline is sent: the run times out waiting for it and holds the claim as an unknown outcome for a person to check.
+- **Counter confirmation.** ESPN gives a counter no link, so the worker confirms it from the pending list by its players, note and time. An unrelated proposal with the same players and note sent after the claim could confirm a stuck counter by mistake.
+
+To capture a shape, a manager clicks the buttons in a headed session while [recon](recon-tools.md) records traffic. The bot never clicks, and each run needs explicit approval. Add the capture as a fixture with SWIDs redacted, then set the matching flag in `espn_api.js`. `trade_inbox.js --refresh` appends the first real offer to `espn-pending-transactions.jsonl`.
 
 ## Related
 

@@ -29,18 +29,18 @@ A rejected write returns HTTP 4xx (409 so far) with a `details[]` array. This ex
 
 | Code | Meaning | Source | Fix |
 |---|---|---|---|
-| `TRAN_ROSTER_INELIGIBLE_IR_NOT_INJURED` | The player moved into IR slot 21 isn't OUT or INJURY_RESERVE. | **Confirmed live**, 10-06, HTTP 409 | Only move OUT or INJURY_RESERVE players to IR. |
-| `TRAN_ITEM_TO_TEAM_ID_MISSING` | An `ADD` item has no `toTeamId`. | **Confirmed live**, 10-07, HTTP 409 | Send `toTeamId` on every ADD. `submitWaiverClaim` does. |
+| `TRAN_ROSTER_INELIGIBLE_IR_NOT_INJURED` | The player moved into IR slot 21 isn't OUT or INJURY_RESERVE. | **Confirmed live**, HTTP 409 | Only move OUT or INJURY_RESERVE players to IR. |
+| `TRAN_ITEM_TO_TEAM_ID_MISSING` | An `ADD` item has no `toTeamId`. | **Confirmed live**, HTTP 409 | Send `toTeamId` on every ADD. `submitWaiverClaim` does. |
 | `TRAN_ROSTER_LIMIT_EXCEEDED_ONE` | The move would put one player over the roster size. | From the bundle | Add a roster-fix `DROP`. |
 | `TRAN_ROSTER_LIMIT_EXCEEDED_PLURAL` | Same, several players over. | From the bundle | Add `DROP`s. |
 | `TRAN_ROSTER_LIMIT_EXCEEDED_*_LM` and trade-reserved variants | League-manager and pending-trade forms of the above. | From the bundle | — |
 | `TRAN_ROSTER_POSITION_LIMIT_EXCEEDED*` | Over a position's maximum. | From the bundle | Drop a player at that position. |
 | `TRAN_ROSTER_SLOT_LIMIT_EXCEEDED*` | Over a lineup slot's count. | From the bundle | Drop a player or change the slot. |
 
-ESPN's trade builder treats any of the three `*_LIMIT_EXCEEDED*` families as "a drop is required" and asks for a roster-fix drop before resubmitting. The exact status and body of a full-roster add is still unconfirmed. The roster-limit 409 fixture in the unit tests is built from the bundle, not a capture.
+ESPN's trade builder treats any of the three `*_LIMIT_EXCEEDED*` families as "a drop is required" and asks for a roster-fix drop before resubmitting. The exact status and body of a full-roster add are unconfirmed. The roster-limit 409 fixture in the unit tests is built from the bundle, not a capture.
 
-:::note[Not yet seen]
-No specific code for "a healthy player is blocking IR" was found in the bundles. Don't write handling for an error code until it has been captured.
+:::note[No code for a healthy player blocking IR]
+The bundles show no specific code for "a healthy player is blocking IR". Don't write handling for an error code that hasn't been captured.
 :::
 
 ## Transaction history statuses
