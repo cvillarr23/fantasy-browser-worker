@@ -7,7 +7,7 @@ Headless Playwright/Node worker that consumes RabbitMQ messages from `fantasy-co
 This is one of three repos that make up the platform:
 - **`fantasy-core-pipeline`**: the brain. A FastAPI gateway + Python ingestion/optimization scripts that decide *what* to do (e.g. "add this player, drop that one") and publish that decision as a message on RabbitMQ (`lineup_updates`, `waiver_actions` queues).
 - **`fantasy-browser-worker`** (this repo): the hands. Consumes those messages and drives Playwright against the real ESPN UI to actually execute the action. The queue names and JSON payload field names this repo reads (`payload.player_id`, etc.) are a contract owned by `fantasy-core-pipeline` — if a field this code expects doesn't line up with what that repo publishes, that's a cross-repo bug, not something fixable here alone.
-- **`fantasy-infra`**: the plumbing. Kustomize manifests (synced by Argo CD) that deploy this worker as a KEDA-scaled job and provision the shared RabbitMQ instance it connects to.
+- **`fantasy-infra`**: the plumbing. Helm chart that deploys this worker as a KEDA-scaled job and provisions the shared RabbitMQ instance it connects to.
 
 ## Stack conventions
 
@@ -20,6 +20,6 @@ This is one of three repos that make up the platform:
 ## Things to double-check in review
 
 - Variable name typos in credential/cookie-handling code are easy to miss and fail silently or dangerously (e.g. a stray/undefined variable name that happens to coincide with another name in scope) — read cookie/env-var plumbing character-by-character rather than skimming.
-- `package.json` declares `lint`/`format` scripts (`eslint`, `prettier`) but there's no committed `.eslintrc`/`.prettierrc` in this repo yet — don't assume CI or a local `npm run lint` is actually enforcing style ahead of review.
+- `npm run lint` (`eslint`, configured in `.eslintrc.json`) and `npm run format` (`prettier`) cover `src/`; CI runs lint, so check style findings before review.
 - Browser resource cleanup: every bot that opens a `browser`/`context` needs to close it in a `finally` (see `waiver_sniper.js`) — flag any new bot that can leak a Chromium process on an error path.
 - This worker processes one job at a time by design (`prefetch(1)`) to protect a constrained pod memory limit — don't suggest concurrency/parallelism changes without also addressing that constraint.
